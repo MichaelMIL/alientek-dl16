@@ -248,8 +248,8 @@ class ATK:
             self._second_session()
         else:
             time.sleep(0.3)
-            self._write(P.CMD_PARAM_EF, "PARAM_EF")
-            self._write(P.CMD_PARAM_C9, "PARAM_C9")
+            self._write(P.CMD_PARAM_EF, "PWM1 stop")
+            self._write(P.CMD_PARAM_C9, "PWM0 stop")
             self._write(P.CMD_START, "START")
             if not self._drain(512, 200):
                 raise ATKError("CMD_START not acknowledged")
@@ -262,16 +262,18 @@ class ATK:
         time.sleep(settle)
         self._write(P.CMD_CFG_1, "CFG_1")
         self._drain(512, 100)
-        self._write(P.CMD_PARAM_EF, "PARAM_EF")
-        self._write(P.CMD_PARAM_C9, "PARAM_C9")
+        self._write(P.CMD_PARAM_EF, "PWM1 stop")
+        self._write(P.CMD_PARAM_C9, "PWM0 stop")
         self._write(P.CMD_TYPE_18, "TYPE_18")
         time.sleep(0.03)
         self._write(P.CMD_START, "START")
         if not self._drain(512, 200):
             raise ATKError("CMD_START (re-arm) not acknowledged")
 
-    def init(self, allow_atk: bool = True):
-        """Boot; if the FPGA isn't initialised (no probe answer), run ATK once and retry."""
+    def init(self, allow_atk: bool = False):
+        """Boot the analyzer. The vendor app is NOT needed (verified after a real power
+        cycle, 2026-11-28); allow_atk=True keeps the old fallback of launching ATK-Logic
+        once if the device does not answer the probe."""
         try:
             self.boot()
             return
@@ -284,6 +286,20 @@ class ATK:
         time.sleep(0.5)
         self.open()
         self.boot()
+
+    # -- PWM outputs ---------------------------------------------------------
+    def pwm(self, channel: int, freq_hz: float, duty_percent: float = 50.0):
+        """Start PWM output 0 or 1 (header pins PWM0 / PWM1, 3.3 V, 1 Hz … 20 MHz)."""
+        if self.state == "capturing":
+            raise ATKError("cannot change PWM during a capture")
+        self._write(P.pwm_command(channel, freq_hz, duty_percent), f"PWM{channel} start")
+        self._drain(512, self.drain_ms, quiet=1)
+
+    def pwm_stop(self, channel: int | None = None):
+        """Stop PWM output 0, 1, or both (None)."""
+        for ch in ((0, 1) if channel is None else (channel,)):
+            self._write(P.pwm_stop_command(ch), f"PWM{ch} stop")
+        self._drain(512, self.drain_ms, quiet=1)
 
     # -- capture -----------------------------------------------------------
     def capture(self, timeout: float | None = None, rearm: str | None = None,

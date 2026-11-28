@@ -197,6 +197,35 @@ def simple_trigger_command(conditions: dict[int, str] | None = None,
     return fpga_command(0x12, payload)
 
 
+# PWM outputs (command 0x17, USBControl::PWM), from SessionController::pwmStart/pwmStop:
+#   start: [(ch << 4) + 0x11] [period u32 LE] [high time u32 LE], in 5 ns ticks (200 MHz)
+#   stop:  [(ch + 1) << 4]     — the boot commands 0x17 20 / 0x17 10 are "stop PWM1 / PWM0"
+PWM_CLOCK = 200_000_000
+
+
+def pwm_command(channel: int, freq_hz: float, duty_percent: float) -> bytes:
+    """Start PWM output `channel` (0 = PWM0, 1 = PWM1). Vendor range 1 Hz … 20 MHz, 3.3 V."""
+    if channel not in (0, 1):
+        raise ValueError("PWM channel must be 0 or 1")
+    if not 1 <= freq_hz <= 20_000_000:
+        raise ValueError("PWM frequency must be 1 Hz … 20 MHz")
+    if not 0 <= duty_percent <= 100:
+        raise ValueError("duty must be 0 … 100 %")
+    period = int(PWM_CLOCK / freq_hz + 0.5)
+    high = int(duty_percent / 100 * period + 0.5)
+    return fpga_command(0x17, bytes([(channel << 4) + 0x11]) + period.to_bytes(4, "little")
+                        + high.to_bytes(4, "little"))
+
+
+def pwm_stop_command(channel: int) -> bytes:
+    if channel not in (0, 1):
+        raise ValueError("PWM channel must be 0 or 1")
+    return fpga_command(0x17, bytes([(channel + 1) << 4]))
+
+
+CMD_PWM1_STOP = pwm_stop_command(1)   # == CMD_PARAM_EF (historical name)
+CMD_PWM0_STOP = pwm_stop_command(0)   # == CMD_PARAM_C9
+
 # Phase 5 — FPGA config
 CMD_FPGA        = _cmd2048("0a 10 00 00 00 00", "01 0b", "38 dd", "3a c2")
 
