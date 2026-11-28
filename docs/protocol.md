@@ -72,9 +72,13 @@ record3 word0, record0 word1, …) gives the logical command:
 
 ![2048-byte command layout](images/command_layout.svg)
 
-The 4-byte **tail** behaves like a checksum but is **not** any standard CRC-32 variant
-(see [reverse-engineering.md §13](reverse-engineering.md#13-open-problem--the-command-checksum)).
-Until it is solved, only the commands below (captured from the vendor app) can be sent.
+**Checksum (solved 2026-11-28).** The tail is the vendor's `gCRC32()` — reflected CRC-32
+(zlib table) with the register starting at **0** instead of `0xFFFFFFFF`, result inverted —
+computed over `[type, len, payload]` only (not the `0a` prefix or `0b` terminator), stored
+little-endian. Found by disassembling the (unstripped) vendor binary: `USBControl::Write`,
+`gCRC32`, `logic_analyzer_convert_to_device`. `atk.protocol.fpga_command(type, payload)`
+builds any command; it reproduces all captured commands byte for byte, and the device
+accepts self-built ones (verified with new capture depths).
 
 | Name | Type | Records 0 · 1 · 2 · 3 (bytes after `00 00`) | Payload (de-interleaved) | Meaning |
 |------|------|---------------------------------------------|--------------------------|---------|
@@ -198,8 +202,8 @@ def split_channels(raw: bytes):
 
 | Item | Status |
 |------|--------|
-| 4-byte command tail algorithm | unknown — blocks custom sample rates, depths and hardware triggers |
-| Meaning of the `100 000` and `00 10 06` fields in 0x11 | unknown |
+| 4-byte command tail algorithm | **solved** — `gCRC32` (see §3.2); depth now configurable |
+| 0x11 fields | `[mode][threshold][rate index][depth u40][trigger pos u40]` — depth = samples/ch, trigger pos = depth × fraction; first three bytes not decoded yet (sample rate) |
 | What the vendor app uploads during power-up init | unknown (worked around with SIGKILL) |
 | Buffer mode (up to 500 MS/s on the Plus) | not explored — only stream mode is used |
 | PWM outputs (PWM0/PWM1 pins) | not explored |

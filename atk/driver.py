@@ -29,8 +29,18 @@ EP_OUT, EP_IN = P.EP_OUT, P.EP_IN
 XFER = 16384
 FRAME, SECTOR, NCH = 2048, 512, 16
 SAMPLE_RATE = 20_000_000
-DEPTH = 10_000_000
-DATA_FRAMES = 9856            # 16 ch × (615 full + 1 short)
+DEPTH = 10_000_000             # default samples per channel (500 ms at 20 MS/s)
+FRAME_PAYLOAD = 2032          # sample bytes per data frame
+
+
+def data_frames(depth: int) -> int:
+    """Data frames the device sends for a capture: one frame per channel in rotation,
+    each carrying 2032 sample bytes (16 × ceil(depth/8 / 2032))."""
+    sample_bytes = -(-depth // 8)                  # ceil(depth / 8)
+    return NCH * -(-sample_bytes // FRAME_PAYLOAD)  # × ceil(bytes / 2032)
+
+
+DATA_FRAMES = data_frames(DEPTH)   # 9856 for the default depth
 
 ATK_BIN = "/opt/apps/atk-logic/ATK-Logic"
 ATK_LIBS = "/opt/apps/atk-logic/lib"
@@ -60,8 +70,8 @@ def frame_type(raw_frame: bytes) -> int:
     return raw_frame[0] | raw_frame[1] << 8
 
 
-def split_channels(raw: bytes) -> list[np.ndarray]:
-    """Return 16 packed-bit arrays (uint8, LSB-first), DEPTH/8 bytes each."""
+def split_channels(raw: bytes, depth: int = DEPTH) -> list[np.ndarray]:
+    """Return 16 packed-bit arrays (uint8, LSB-first), depth/8 bytes each."""
     w = frames_words(raw)
     typ = w[:, 0].astype(np.uint16) | (w[:, 1].astype(np.uint16) << 8)
     ln = w[:, 2].astype(np.uint16) | (w[:, 3].astype(np.uint16) << 8)
@@ -74,7 +84,7 @@ def split_channels(raw: bytes) -> list[np.ndarray]:
     out = []
     for p in parts:
         a = np.concatenate(p) if p else np.zeros(0, np.uint8)
-        out.append(a[:DEPTH // 8])
+        out.append(a[:-(-depth // 8)])
     return out
 
 
@@ -83,12 +93,13 @@ class Capture:
     raw: bytes
     t_start: float                      # host wall-clock when 0x12 was sent
     rate: int = SAMPLE_RATE
+    depth: int = DEPTH                  # samples per channel requested
     _ch: list | None = field(default=None, repr=False)
 
     @property
     def packed(self) -> list[np.ndarray]:
         if self._ch is None:
-            self._ch = split_channels(self.raw)
+            self._ch = split_channels(self.raw, self.depth)
         return self._ch
 
     @property
@@ -113,8 +124,10 @@ class Capture:
 
 class ATK:
     def __init__(self, n_urbs: int = 32, verbose: bool = True,
-                 rearm: str = "fast", cfg1: bool = True, drain_ms: int = 30):
+                 rearm: str = "fast", cfg1: bool = True, drain_ms: int = 30,
+                 depth: int = DEPTH):
         self.n_urbs = n_urbs
+        self.depth = depth
         self.rearm, self.cfg1, self.drain_ms = rearm, cfg1, drain_ms
         self.verbose = verbose
         self.ctx: usb1.USBContext | None = None
@@ -267,11 +280,20 @@ class ATK:
         self.boot()
 
     # -- capture -----------------------------------------------------------
-    def capture(self, timeout: float = 5.0, rearm: str | None = None,
-                cfg1: bool | None = None, drain_ms: int | None = None) -> Capture:
-        """One full capture (DEPTH samples/channel at SAMPLE_RATE), then return to idle.
+    def capture(self, timeout: float | None = None, rearm: str | None = None,
+                cfg1: bool | None = None, drain_ms: int | None = None,
+                depth: int | None = None) -> Capture:
+        """One full capture (`depth` samples/channel at SAMPLE_RATE), then return to idle.
+        depth: samples per channel (default self.depth = 10 M = 500 ms); rounded up to a
+               multiple of 8. Tested 1 M … 20 M (= 1 s) on hardware.
         rearm: "fast" = STOP only (≈0.65 s/capture), "full" = ATK's second-session
                sequence (≈3.5 s/capture, closest to the vendor app)."""
+        # the device pads the last byte of each channel with 0x55/0xAA bits, so keep the
+        # depth byte-aligned: round up to a multiple of 8 samples
+        depth = -(-int(depth or self.depth) // 8) * 8
+        expected = data_frames(depth)
+        if timeout is None:
+            timeout = 3.0 + 2.5 * depth / SAMPLE_RATE
         rearm = rearm or self.rearm
         cfg1 = self.cfg1 if cfg1 is None else cfg1
         dm = drain_ms or self.drain_ms
@@ -280,7 +302,8 @@ class ATK:
         if cfg1:
             self._write(P.CMD_CFG_1, "CFG_1")
             self._drain(512, dm, quiet=1)
-        self._write(P.CMD_SAMPLE_RATE, "SAMPLE_RATE")
+        self._write(P.CMD_SAMPLE_RATE if depth == DEPTH else P.capture_params_command(depth),
+                    "SAMPLE_RATE")
 
         chunks: list[bytes] = []
         st = {"data": 0, "done": False, "pending": 0, "resubmit": True, "err": 0}
@@ -342,9 +365,9 @@ class ATK:
             self._second_session()
         self.state = "idle"
 
-        if st["data"] < DATA_FRAMES:
-            raise ATKError(f"incomplete capture: {st['data']}/{DATA_FRAMES} data frames")
-        return Capture(raw=raw, t_start=t0)
+        if st["data"] < expected:
+            raise ATKError(f"incomplete capture: {st['data']}/{expected} data frames")
+        return Capture(raw=raw, t_start=t0, depth=depth)
 
 
 def run_atk_init(timeout=30):

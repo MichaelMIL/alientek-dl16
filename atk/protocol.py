@@ -51,6 +51,105 @@ def _cmd2048(*records: str) -> bytes:
     assert len(out) == 2048
     return out
 
+# ---------------------------------------------------------------------------
+# FPGA command encoder (reverse-engineered from ATK-Logic, see docs/protocol.md §3.2)
+#
+#   USBControl::Write(type, payload, n) → data = [type, n+1, payload…]
+#   USBControl::Write(data, n)          → 8×00 · 0a · data · 0b · gCRC32(data) (LE u32)
+#   SendToLIBUSB                        → zero-pad to a multiple of 2048 bytes
+#   logic_analyzer_convert_to_device()  → per 2048-byte block, 16-bit word 4i+k
+#                                         goes to offset 0x200·k + 2i
+# ---------------------------------------------------------------------------
+
+def _crc_table() -> list[int]:
+    t = []
+    for i in range(256):
+        c = i
+        for _ in range(8):
+            c = (c >> 1) ^ (0xEDB88320 if c & 1 else 0)
+        t.append(c)
+    return t
+
+
+_CRC_TABLE = _crc_table()
+
+
+def gcrc32(data: bytes) -> int:
+    """The vendor's gCRC32(): reflected CRC-32 (zlib table) with the register starting at
+    0 instead of 0xFFFFFFFF, result inverted. Covers [type, len, payload] only."""
+    crc = 0
+    for b in data:
+        crc = (crc >> 8) ^ _CRC_TABLE[(crc ^ b) & 0xFF]
+    return ~crc & 0xFFFFFFFF
+
+
+def to_device(buf: bytes) -> bytes:
+    """Zero-pad to a multiple of 2048 and interleave 16-bit words over 4×512-byte lanes."""
+    n = -(-len(buf) // 2048) * 2048 or 2048
+    src = buf + bytes(n - len(buf))
+    out = bytearray(n)
+    for blk in range(0, n, 2048):
+        for i in range(256):
+            for k in range(4):
+                w = blk + 8 * i + 2 * k
+                o = blk + 0x200 * k + 2 * i
+                out[o:o + 2] = src[w:w + 2]
+    return bytes(out)
+
+
+def from_device(raw: bytes) -> bytes:
+    """Inverse of to_device() (logic_analyzer_convert_to_pc in the vendor app)."""
+    out = bytearray(len(raw) - len(raw) % 2048)
+    for blk in range(0, len(out), 2048):
+        for i in range(256):
+            for k in range(4):
+                o = blk + 0x200 * k + 2 * i
+                w = blk + 8 * i + 2 * k
+                out[w:w + 2] = raw[o:o + 2]
+    return bytes(out)
+
+
+def fpga_command(cmd_type: int, payload: bytes = b"") -> bytes:
+    """Build a complete 2048-byte FPGA command with a valid checksum."""
+    if len(payload) > 254:
+        raise ValueError("payload too long (max 254 bytes)")
+    data = bytes([cmd_type & 0xFF, len(payload) + 1]) + bytes(payload)
+    buf = bytes(8) + b"\x0a" + data + b"\x0b" + gcrc32(data).to_bytes(4, "little")
+    return to_device(buf)
+
+
+def parse_fpga_command(cmd: bytes) -> dict:
+    """Decode a 2048-byte FPGA command: type, payload, and whether its checksum is valid."""
+    buf = from_device(cmd)
+    if buf[8] != 0x0A:
+        raise ValueError("not an FPGA command (no 0x0a marker)")
+    n = buf[10] + 1
+    data = buf[9:9 + n]
+    crc = int.from_bytes(buf[10 + n:14 + n], "little")
+    return {"type": data[0], "payload": bytes(data[2:]), "crc": crc,
+            "crc_ok": crc == gcrc32(data), "terminator_ok": buf[9 + n] == 0x0B}
+
+
+DEFAULT_DEPTH = 10_000_000
+
+
+def capture_params_command(depth: int = DEFAULT_DEPTH, trigger_fraction: float = 0.01,
+                           mode: int = 0x00, threshold: int = 0x10, rate_index: int = 0x06) -> bytes:
+    """Command 0x11 (USBControl::ParameterSetting), built from SessionController::start():
+
+        [mode] [threshold] [rate_index] [depth: u40 LE] [trigger position: u40 LE]
+
+    depth = samples per channel (vendor: setHz × setTime); trigger position = samples
+    before the trigger (vendor: triggerPosition × depth). The first three bytes are kept
+    at the values captured from the vendor app (stream mode, 20 MS/s) — their encoding is
+    not decoded yet. Verified on hardware for depths of 2 M, 5 M and 10 M samples."""
+    if not 8 <= depth < 1 << 40:
+        raise ValueError("depth out of range")
+    trig = int(depth * trigger_fraction)
+    payload = bytes([mode, threshold, rate_index]) + int(depth).to_bytes(5, "little") + trig.to_bytes(5, "little")
+    return fpga_command(0x11, payload)
+
+
 # Phase 5 — FPGA config
 CMD_FPGA        = _cmd2048("0a 10 00 00 00 00", "01 0b", "38 dd", "3a c2")
 
