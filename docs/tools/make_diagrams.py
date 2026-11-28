@@ -4,8 +4,8 @@ make_diagrams.py — regenerate the SVG diagrams in docs/images/.
     source myenv/bin/activate
     python3 docs/tools/make_diagrams.py
 
-The UART waveform figure is drawn from real captured data (capture_hello.bin in the
-project root, falling back to the newest recording in recordings/).
+The UART waveform figure is drawn from real captured data (data/raw/capture_hello.bin,
+falling back to the newest recording in data/recordings/).
 """
 from __future__ import annotations
 
@@ -74,21 +74,25 @@ class SVG:
 # ---------------------------------------------------------------------------
 def architecture():
     s = SVG(1000, 560, "Software architecture")
-    s.box(30, 60, 270, 120, "Browser — web/", ["index.html · style.css · app.js",
+    s.box(30, 60, 270, 120, "Browser — webapp/static/", ["index.html · style.css · app.js",
                                                 "canvas waveform, decoders UI,", "live console, themes"], BLUE)
-    s.box(30, 220, 270, 100, "atk_record.py", ["headless continuous recorder", "live UART print → recordings/"], TEAL)
-    s.box(365, 60, 290, 160, "atk_server.py (aiohttp)", ["REST API + WebSocket events", "Worker thread owns the device",
-                                                          "Store: captures as edge lists", "recording → recordings/*.npz"], GREEN)
-    s.box(365, 260, 290, 110, "atk_analysis.py", ["edges · waveform summaries", "UART / SPI / I²C decoders",
+    s.box(30, 220, 270, 100, "atk.record (CLI)", ["headless continuous recorder", "live UART print → data/recordings/"], TEAL)
+    s.box(365, 60, 290, 160, "webapp/server.py (aiohttp)", ["REST API + WebSocket events", "Worker thread owns the device",
+                                                          "Store: captures as edge lists", "recording → data/recordings/*.npz"], GREEN)
+    s.box(365, 260, 290, 110, "atk.analysis", ["edges · waveform summaries", "UART / SPI / I²C decoders",
                                                    "export .sr · .vcd · .csv"], PURPLE)
-    s.box(710, 60, 260, 160, "atk_driver.py", ["class ATK — one libusb1 handle", "init() · boot() · capture()",
+    s.box(710, 60, 260, 160, "atk.driver", ["class ATK — one libusb1 handle", "init() · boot() · capture()",
                                                 "32 queued async 16 KB reads", "frame parser → Capture"], ORANGE)
-    s.box(710, 260, 260, 110, "boot.py", ["command payloads (_cmd2048)", "verbatim from USB captures",
+    s.box(710, 260, 260, 110, "atk.protocol", ["command payloads (_cmd2048)", "verbatim from USB captures",
                                            "identity / capability parsers"], YELLOW)
     s.box(710, 420, 260, 110, "ATK DL16 Plus", ["USB 2.0 · EP 0x02 OUT / 0x81 IN", "16 ch · stream 20 MS/s",
                                                  "FPGA needs vendor init per power-up"], RED)
     s.box(365, 420, 290, 110, "ATK-Logic (vendor app)", ["launched + SIGKILLed once after", "power-up to initialise the FPGA",
                                                           "(done automatically by init())"], MUTED)
+    s.box(30, 420, 270, 110, "mcp_server/", ["MCP server for AI assistants", "18 tools · stdio transport",
+                                              "auto-starts the webapp backend"], RED)
+    s.path("M300,470 C 335,470 335,190 362,190", arrow=True)
+    s.text(322, 330, "HTTP", size=10, color=MUTED, anchor="middle")
     s.line(300, 120, 362, 120, arrow=True); s.text(331, 112, "HTTP/WS", size=10, color=MUTED, anchor="middle")
     s.line(655, 140, 707, 140, arrow=True)
     s.line(510, 220, 510, 257, arrow=True)
@@ -101,8 +105,8 @@ def architecture():
 
 # ---------------------------------------------------------------------------
 def command_layout():
-    import boot
-    cmd = boot.CMD_SAMPLE_RATE
+    from atk import protocol
+    cmd = protocol.CMD_SAMPLE_RATE
     s = SVG(1000, 470, "2048-byte command = four 512-byte records (example: type 0x11 sample rate / depth)")
     cols = [BLUE, GREEN, ORANGE, PURPLE]
     x0, y0, cw = 150, 70, 44
@@ -242,7 +246,7 @@ def capture_sequence():
     s = SVG(1000, H, "Boot and capture sequence")
     hx, dx = 150, 850
     top = 60
-    s.rect(hx - 70, top, 140, 34, fill="#e8f0ff", stroke=BLUE); s.text(hx, top + 22, "Host (atk_driver)", size=13, weight=700, anchor="middle")
+    s.rect(hx - 70, top, 140, 34, fill="#e8f0ff", stroke=BLUE); s.text(hx, top + 22, "Host (atk.driver)", size=13, weight=700, anchor="middle")
     s.rect(dx - 70, top, 140, 34, fill="#fdecec", stroke=RED); s.text(dx, top + 22, "DL16 Plus", size=13, weight=700, anchor="middle")
     s.line(hx, top + 34, hx, H - 20, color=LINE, sw=2, dash="4 4")
     s.line(dx, top + 34, dx, H - 20, color=LINE, sw=2, dash="4 4")
@@ -294,7 +298,7 @@ def wiring():
     s.text(bx + 170, by + 130, "WEMOS D1 mini", size=15, anchor="middle", weight=700, color="#ffffff")
     s.text(bx + 170, by + 150, "ESP8266 · CH340 USB-serial", size=11.5, anchor="middle", color="#d7e4ff")
     s.text(bx + 170, by + 168, "MicroPython", size=11.5, anchor="middle", color="#d7e4ff")
-    s.text(bx + 170, by + 185, "esp_hello/main.py", size=11, anchor="middle", color="#d7e4ff", mono=True)
+    s.text(bx + 170, by + 185, "firmware/esp_hello", size=11, anchor="middle", color="#d7e4ff", mono=True)
     labels = ["TX", "RX", "D1", "D2", "D3", "D4", "G", "5V"]
     d1 = {}
     for i, lab in enumerate(labels):
@@ -329,16 +333,16 @@ def wiring():
 # ---------------------------------------------------------------------------
 def uart_waveform():
     import numpy as np
-    import atk_driver as D
-    import atk_analysis as A
-    from atk_server import load_capture_file
+    from atk import driver as D
+    from atk import analysis as A
+    from atk.recordings import load_capture_file
 
-    src = os.path.join(ROOT, "capture_hello.bin")
+    src = os.path.join(ROOT, "data", "raw", "capture_hello.bin")
     if os.path.exists(src):
         sig = A.signals_from_packed(D.split_channels(open(src, "rb").read()))[1]
-        origin = "capture_hello.bin"
+        origin = "data/raw/capture_hello.bin"
     else:
-        f = sorted(glob.glob(os.path.join(ROOT, "recordings", "*", "cap_*.npz")))[-1]
+        f = sorted(glob.glob(os.path.join(ROOT, "data", "recordings", "*", "cap_*.npz")))[-1]
         sig = load_capture_file(f)[1][1]
         origin = os.path.relpath(f, ROOT)
     ann = A.decode_uart(sig, D.SAMPLE_RATE, 115200)

@@ -3,7 +3,7 @@ screenshots.py — regenerate the web-app screenshots in docs/images/.
 
 Needs a running server with captures in memory (live, or a loaded recording):
 
-    python3 atk_server.py --port 8090 --no-connect &        # or with the analyzer attached
+    python3 -m webapp --port 8090 --no-connect &        # or with the analyzer attached
     python3 docs/tools/screenshots.py --url http://127.0.0.1:8090 [--recording NAME]
 
 Drives headless Google Chrome over the DevTools protocol (needs aiohttp, already a
@@ -106,7 +106,7 @@ async def run(url, only):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://127.0.0.1:8090")
-    ap.add_argument("--recording", help="load this recording first (name under recordings/)")
+    ap.add_argument("--recording", help="load this recording first (name under data/recordings/)")
     ap.add_argument("only", nargs="*", help="only these shot file names")
     a = ap.parse_args()
     if a.recording:

@@ -1,14 +1,15 @@
 """
-atk_server.py — web app backend for the ATK DL16 Plus logic analyzer.
+webapp.server — web viewer backend for the ATK DL16 Plus logic analyzer.
 
     source myenv/bin/activate
-    python3 atk_server.py [--port 8080] [--host 127.0.0.1] [--no-connect] [--open]
+    python3 -m webapp [--port 8080] [--host 127.0.0.1] [--no-connect] [--open]
+    python3 webapp/server.py …                 # same, by path
 
 then browse to http://127.0.0.1:8080
 
 One worker thread owns the USB device (single / continuous capture, disk recording).
 The asyncio side serves the UI, a JSON API and a WebSocket that pushes status,
-new-capture and log events. Captures are kept as edge lists (atk_analysis.Signal), so
+new-capture and log events. Captures are kept as edge lists (atk.analysis.Signal), so
 hundreds of 500 ms captures fit easily in memory.
 """
 from __future__ import annotations
@@ -20,35 +21,23 @@ from datetime import datetime
 import numpy as np
 from aiohttp import web, WSMsgType
 
-import atk_driver as D
-import atk_analysis as A
+import os as _os, sys as _sys
+_ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+if _ROOT not in _sys.path:                      # allow `python3 webapp/server.py` as well as `-m webapp`
+    _sys.path.insert(0, _ROOT)
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-WEB_DIR = os.path.join(HERE, "web")
-REC_DIR = os.path.join(HERE, "recordings")
-RATE = D.SAMPLE_RATE
-DEFAULT_NAMES = [f"CH{c + 1:02d}" for c in range(D.NCH)]
+from atk import driver as D
+from atk import analysis as A
+from atk.recordings import (Cap, save_capture, load_capture_file, list_recordings,
+                            REC_DIR, RATE, DEFAULT_NAMES)
+
+HERE = os.path.dirname(os.path.abspath(__file__))          # webapp/
+WEB_DIR = os.path.join(HERE, "static")
 
 
 # ---------------------------------------------------------------------------
 # Capture store
 # ---------------------------------------------------------------------------
-
-class Cap:
-    __slots__ = ("id", "t", "signals", "seq", "gap_ms", "session")
-
-    def __init__(self, id, t, signals, seq, gap_ms=None, session=None):
-        self.id, self.t, self.signals, self.seq = id, t, signals, seq
-        self.gap_ms, self.session = gap_ms, session
-
-    def meta(self) -> dict:
-        return {"id": self.id, "t": self.t, "seq": self.seq, "n": self.signals[0].n,
-                "dur": self.signals[0].n / RATE, "gap_ms": self.gap_ms,
-                "edges": [s.nedges for s in self.signals],
-                "l0": [s.l0 for s in self.signals],
-                "high": [round(s.high_fraction(), 4) if s.nedges else s.l0 for s in self.signals],
-                "session": self.session}
-
 
 class Store:
     def __init__(self, max_caps=200):
@@ -96,40 +85,6 @@ class Store:
             while len(self.decode_cache) > 256:
                 self.decode_cache.popitem(last=False)
         return ann
-
-
-# ---------------------------------------------------------------------------
-# Disk recording (one .npz per capture, edge lists)
-# ---------------------------------------------------------------------------
-
-def save_capture(dirpath: str, cap: Cap):
-    arrs = {f"e{c}": s.e for c, s in enumerate(cap.signals)}
-    np.savez_compressed(os.path.join(dirpath, f"cap_{cap.seq:06d}.npz"),
-                        l0=np.array([s.l0 for s in cap.signals], np.uint8),
-                        n=np.array([s.n for s in cap.signals], np.int64),
-                        t=np.array([cap.t]), **arrs)
-
-
-def load_capture_file(path: str):
-    z = np.load(path)
-    sigs = [A.Signal(int(z["l0"][c]), z[f"e{c}"], int(z["n"][c])) for c in range(len(z["l0"]))]
-    return float(z["t"][0]), sigs
-
-
-def list_recordings() -> list[dict]:
-    out = []
-    for d in sorted(glob.glob(os.path.join(REC_DIR, "*")), reverse=True):
-        if not os.path.isdir(d):
-            continue
-        files = glob.glob(os.path.join(d, "cap_*.npz"))
-        size = sum(os.path.getsize(f) for f in files)
-        info = {}
-        try:
-            info = json.load(open(os.path.join(d, "session.json")))
-        except Exception:
-            pass
-        out.append({"name": os.path.basename(d), "captures": len(files), "bytes": size, **info})
-    return out
 
 
 # ---------------------------------------------------------------------------

@@ -18,30 +18,18 @@ Reverse-engineer the USB protocol and write a Python driver that boots and captu
   sudo udevadm control --reload-rules && sudo udevadm trigger
   ```
 
-## Files
-| File | Purpose |
+## Layout
+| Path | Purpose |
 |------|---------|
-| `README.md`, `docs/` | **Project documentation** (RE story, protocol reference, library, web app, hardware) + images + `docs/tools/` generators |
-| `requirements.txt` | Pinned Python dependencies |
-| `usb_connect.py` | Early driver attempt (superseded by atk_driver.py) |
-| `boot.py` | Boot sequence (Phases 2-7); `boot(dev, arm=False)` stops before Phase 7 |
-| `atk_server.py` + `web/` | **Web app** (`python3 atk_server.py` → http://127.0.0.1:8080): single/continuous capture, live console, UART/SPI/I2C decoders, recording, .sr/.vcd/.csv export |
-| `atk_driver.py` | Driver class `ATK` (single usb1 handle): `init()` (auto-runs ATK if FPGA uninitialised), `capture()` → `Capture`; fast re-arm ≈0.65 s/capture |
-| `atk_analysis.py` | Edge-list signals, waveform summaries, UART/SPI/I2C decoders, exporters |
-| `atk_mcp.py` + `.mcp.json` | MCP server for AI assistants (18 tools); talks to atk_server over HTTP, auto-starts it. Docs: `docs/mcp-server.md` |
-| `atk_record.py` | Headless continuous recorder (`--captures`, `--minutes`, `--uart 2:115200`) → `recordings/` |
-| `stream.py` | Earlier one-shot capture script (superseded by atk_driver) |
-| `decode.py` | Split raw stream per channel (20 MS/s, LSB-first), UART decode, `--vcd` export |
-| `esp_hello/main.py` | MicroPython test signal for D1 mini: `hello world` on TX every 500 ms |
-| `boot_sequence.md` | Complete protocol documentation (all 6 phases, all packets) |
-| `diag.py` | Raw libusb diagnostic — checks drivers, backends, permissions |
-| `get_chunk.py` | Replays exact command payloads from a specific capture |
-| `start_seq.py` | Earlier connection test script |
-| `test_endpoints.py` | Minimal endpoint type checker |
-| `pcap_to_json.py` | Export all fields from .pcapng to JSON (tshark -T json) |
-| `pcap_fields.py` | Export all USB fields tab-separated (tshark -G fields) |
-| `pcap_dump.py` | Export full hex dump from .pcapng (tshark -x) |
-| `usb_captures/` | Wireshark capture files |
+| `atk/` | **Python library** (deps: numpy, libusb1): `protocol.py` (command payloads, parsers), `driver.py` (`ATK`: init/boot/capture, fast re-arm ≈0.65 s), `analysis.py` (edge lists, stats, UART/SPI/I2C, .sr/.vcd/.csv), `recordings.py` (on-disk format), `record.py` (CLI `python3 -m atk.record`) |
+| `webapp/` | **Web viewer**: `server.py` (aiohttp backend, owns the device) + `static/` front end. Run `python3 -m webapp` → http://127.0.0.1:8080 |
+| `mcp_server/` + `.mcp.json` | **MCP server** (18 tools), `python3 -m mcp_server`; talks to webapp over HTTP and auto-starts it |
+| `data/` | `recordings/` (sessions; clean reference `20261128-175432`), `usb_captures/` (only `*.analyzer.pcapng` tracked — raw traces contain keyboard traffic), `samples/`, `raw/` (big local dumps, gitignored), `exports/` (gitignored) |
+| `docs/` | Documentation + presentation + images; `docs/tools/` regenerates images. Keep in sync with code |
+| `firmware/esp_hello/` | MicroPython test signal for the D1 mini (`d1mini_backup.bin` here is gitignored — may hold Wi-Fi creds) |
+| `legacy/` | Early scripts (`boot.py`, `capture.py`, `stream.py`, `decode.py`, …) — import each other, run from inside `legacy/` |
+| `tools/` | pcap export helpers, usbmon script |
+| `requirements.txt` | Pinned dependencies |
 
 ## Boot Sequence (6 Phases) — from Wireshark analysis
 See `boot_sequence.md` for full detail.
@@ -65,14 +53,14 @@ Phase 6  Capture Params        BULK EP0x02    CMD_PARAM_EF + CMD_PARAM_C9 (fire-
 - All device responses are static/identical across sessions **except** byte[8] of CMD_START (`0xF0` vs `0xE0`)
 - 510-byte command format: `[0x0A] [class] [channel/sub] [0x0B] [00 00 00 00]`
   - class 0x81 = device-level, 0x87 = channel-level
-- 2048-byte command format: **four 512-byte records** (at 0x000/0x200/0x400/0x600), each `[00 00]` + up to 6 payload bytes + zeros. Record 0 = `[0x0A] [type] [params...]`; records 1–3 carry more params/checksum and must NOT be zero-filled (use `_cmd2048()` in boot.py; exact values in boot.py)
+- 2048-byte command format: **four 512-byte records** (at 0x000/0x200/0x400/0x600), each `[00 00]` + up to 6 payload bytes + zeros. Record 0 = `[0x0A] [type] [params...]`; records 1–3 carry more params/checksum and must NOT be zero-filled (use `_cmd2048()` in atk/protocol.py; exact values there)
   - type 0x10 = FPGA config, 0x17 = capture parameter, 0x11 = sample rate/depth, 0x12 = trigger (starts 16KB stream), 0x15 = stop, 0x18 = re-arm param
 - FPGA registers at `0xF4xxxx` with 0x200-byte spacing
 
 ## Current State (as of 2026-11-28)
-Capture works end to end without the vendor app doing the capture: `atk_driver.ATK` boots,
-captures 16 ch × 10 M samples at 20 MS/s, re-arms in ~0.65 s. Web app (`atk_server.py`),
-recorder (`atk_record.py`) and UART/SPI/I2C decoders are done. udev rule is installed.
+Capture works end to end without the vendor app doing the capture: `atk.driver.ATK` boots,
+captures 16 ch × 10 M samples at 20 MS/s, re-arms in ~0.65 s. Web app (`webapp/server.py`),
+recorder (`atk/record.py`) and UART/SPI/I2C decoders are done. udev rule is installed.
 The vendor app is still launched + SIGKILLed once per power-up to initialise the FPGA
 (automatic in `ATK.init()`).
 
@@ -89,6 +77,6 @@ Keep these docs updated when the protocol understanding or the tools change.
 
 ## Notes
 - `usbmon` must be unloaded before running scripts (it steals IN packets): `sudo rmmod usbmon`
-- boot.py has interactive usbmon handler: press `u` to unload, `s` to stop, Enter to continue
+- legacy/boot.py has interactive usbmon handler: press `u` to unload, `s` to stop, Enter to continue
 - Device address increments each replug (29, 30, 31... observed)
-- Wireshark captures are in `usb_captures/` as `.pcapng` files; use `pcap_to_json.py` to convert
+- Wireshark captures are in `data/usb_captures/` as `.pcapng` files; use `pcap_to_json.py` to convert

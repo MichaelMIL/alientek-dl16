@@ -59,7 +59,7 @@ Recording a trace:
 
 ```bash
 sudo modprobe usbmon
-tshark -i usbmon3 -w usb_captures/atk_live_capture.pcapng &
+tshark -i usbmon3 -w data/usb_captures/atk_live_capture.pcapng &
 # start ATK-Logic, connect, press Start, let it run a few seconds, stop
 kill %1
 ```
@@ -68,7 +68,7 @@ Extracting just the bulk command/response flow for the analyzer (device address 
 that trace; `urb_type` 83 = `'S'` submit, 67 = `'C'` complete):
 
 ```bash
-tshark -r usb_captures/atk_live_capture.analyzer.pcapng \
+tshark -r data/usb_captures/atk_live_capture.analyzer.pcapng \
   -Y 'usb.device_address==14 && usb.transfer_type==0x03 &&
       ((usb.endpoint_address==0x02 && usb.urb_type==83) ||
        (usb.endpoint_address==0x81 && usb.urb_type==67))' \
@@ -77,7 +77,7 @@ tshark -r usb_captures/atk_live_capture.analyzer.pcapng \
 ```
 
 > **Published traces are filtered.** `usbmon` records the whole bus, including keyboards
-> and mice. The traces in `usb_captures/` (`*.analyzer.pcapng`) keep only the analyzer's
+> and mice. The traces in `data/usb_captures/` (`*.analyzer.pcapng`) keep only the analyzer's
 > traffic: `tshark -r raw.pcapng -Y 'usb.device_address==14' -w out.analyzer.pcapng`.
 > Do the same before sharing your own captures.
 
@@ -87,7 +87,7 @@ trick of the whole project.
 
 ## 3. Phase 1 — sniffing the boot sequence
 
-The first traces (`usb_captures/boot_sequence_1.analyzer.pcapng`, `boot_sequence_2.analyzer.pcapng`) covered
+The first traces (`data/usb_captures/boot_sequence_1.analyzer.pcapng`, `boot_sequence_2.analyzer.pcapng`) covered
 ATK-Logic connecting to the device. The device has one vendor-specific interface with two
 bulk endpoints: **EP 0x02 OUT** for commands and **EP 0x81 IN** for responses and data.
 
@@ -115,10 +115,10 @@ Observations from diffing the two boot traces:
 
 ## 4. Phase 2 — the device that would not answer
 
-The first Python replay (`boot.py`) wrote commands successfully but **every IN read timed
+The first Python replay (`boot.py`, now in [`legacy/`](../legacy)) wrote commands successfully but **every IN read timed
 out** — not even the `0xFF` "not ready" answer came back.
 
-The breakthrough was noticing that an older log (`start_capture.txt`) *did* show `0xFF`
+The breakthrough was noticing that an older log (`data/samples/start_capture.txt`) *did* show `0xFF`
 responses — and it had been recorded right after ATK-Logic had been running. Hypothesis:
 **the FPGA needs a vendor initialisation once per power-up**, and ATK-Logic does it.
 
@@ -133,7 +133,7 @@ initialised. ATK-Logic prints a log line when it is connected:
 ```
 
 So the init step became: start ATK-Logic, wait for `设备连接成功`, `SIGKILL` it. That is
-automated in `atk_driver.run_atk_init()`, and `ATK.init()` only does it when the device
+automated in `atk.driver.run_atk_init()`, and `ATK.init()` only does it when the device
 does not answer the probe (i.e. once after each power-up). It also revealed the device runs
 at **USB 2.0** (`速度:2.0`), which matters later.
 
@@ -159,7 +159,7 @@ The missing piece was obvious in hindsight: a trace of ATK-Logic doing a real ca
 
 ## 6. Phase 4 — the live-capture trace
 
-`usb_captures/atk_live_capture.analyzer.pcapng` (21 MB) recorded ATK-Logic booting, capturing for
+`data/usb_captures/atk_live_capture.analyzer.pcapng` (21 MB) recorded ATK-Logic booting, capturing for
 about half a second, stopping and re-arming. Collapsed with `uniq -c` the post-boot part
 reads:
 
@@ -283,7 +283,7 @@ every capture. The device sends a **fixed amount of data per capture**, set by t
 
 Format guesses need a ground truth. A Wemos D1 mini (ESP8266) was flashed with
 MicroPython and a three-line script that sends `hello world\r\n` at 115 200 baud every
-500 ms on its TX pin (`esp_hello/main.py`). Its TX pin went to analyzer channel 1 (CH02 in
+500 ms on its TX pin (`firmware/esp_hello/main.py`). Its TX pin went to analyzer channel 1 (CH02 in
 software), its RX pin to channel 0. The board's original flash was backed up first
 (`d1mini_backup.bin`). Details in [hardware.md](hardware.md).
 

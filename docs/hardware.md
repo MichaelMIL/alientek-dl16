@@ -74,7 +74,7 @@ A known signal was needed to work out the sample format. A Wemos D1 mini sends
 |------|--------|
 | Board | Wemos D1 mini — ESP8266EX, 4 MB flash, CH340 USB-serial (`/dev/ttyUSB0`) |
 | Firmware | MicroPython v1.29.0 (`ESP8266_GENERIC`) |
-| Script | [`esp_hello/main.py`](../esp_hello/main.py) |
+| Script | [`firmware/esp_hello/main.py`](../firmware/esp_hello/main.py) |
 | Signal | UART0 TX (GPIO1) · 115 200 baud 8N1 · `hello world\r\n` every 500 ms · on-board LED blinks per message |
 
 ### Wiring
@@ -94,7 +94,7 @@ A known signal was needed to work out the sample format. A Wemos D1 mini sends
 ### The script
 
 ```python
-# esp_hello/main.py — MicroPython on Wemos D1 mini (ESP8266)
+# firmware/esp_hello/main.py — MicroPython on Wemos D1 mini (ESP8266)
 import machine, time
 
 uart = machine.UART(0, 115200)
@@ -116,7 +116,7 @@ esptool --port /dev/ttyUSB0 flash-id           # → ESP8266EX, 4MB
 esptool --port /dev/ttyUSB0 --baud 460800 read-flash 0 ALL d1mini_backup.bin   # back up first!
 esptool --port /dev/ttyUSB0 erase-flash
 esptool --port /dev/ttyUSB0 --baud 460800 write-flash --flash-size=detect 0 ESP8266_GENERIC-20260824-v1.29.0.bin
-mpremote connect /dev/ttyUSB0 fs cp esp_hello/main.py :main.py
+mpremote connect /dev/ttyUSB0 fs cp firmware/esp_hello/main.py :main.py
 mpremote connect /dev/ttyUSB0 reset
 ```
 

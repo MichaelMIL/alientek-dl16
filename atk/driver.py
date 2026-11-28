@@ -1,12 +1,12 @@
 """
-atk_driver.py — userspace driver for the ATK DL16 Plus logic analyzer (1a86:ffcc).
+atk.driver — userspace driver for the ATK DL16 Plus logic analyzer (1a86:ffcc).
 
 All USB I/O goes through one libusb1 (usb1) handle:
   * commands / short responses: synchronous bulk transfers
   * capture stream: N queued async 16KB IN transfers (the device aborts the capture
     if the host leaves gaps between reads)
 
-Protocol summary: see CLAUDE.md / boot_sequence.md. Command payloads come from boot.py
+Protocol summary: see CLAUDE.md / boot_sequence.md. Command payloads come from atk.protocol
 (verbatim from ATK USB captures).
 
     with ATK() as dev:
@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import usb1
 
-import boot as P  # command payloads + constants
+from atk import protocol as P  # command payloads + constants
 
 VID, PID = P.VENDOR_ID, P.PRODUCT_ID
 EP_OUT, EP_IN = P.EP_OUT, P.EP_IN

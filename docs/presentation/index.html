@@ -128,10 +128,10 @@
   <h2>What we ended up with</h2>
   <div class="row grow">
     <div class="col tight" style="flex:.85;gap:10px">
-      <div class="card"><h3><span class="tag" style="background:#f5a04b33;color:var(--orange)">driver</span>atk_driver.py</h3><p style="margin:0">boot, capture, re-arm — libusb1 async streaming</p></div>
-      <div class="card"><h3><span class="tag" style="background:#a78bfa33;color:var(--purple)">analysis</span>atk_analysis.py</h3><p style="margin:0">edge lists, UART / SPI / I²C, .sr / .vcd / .csv</p></div>
-      <div class="card"><h3><span class="tag" style="background:#3ccf9133;color:var(--green)">app</span>atk_server.py + web/</h3><p style="margin:0">browser analyzer: live console, recording, search</p></div>
-      <div class="card"><h3><span class="tag" style="background:#ff6b7833;color:var(--red)">ai</span>atk_mcp.py</h3><p style="margin:0">MCP server — AI assistants drive the analyzer</p></div>
+      <div class="card"><h3><span class="tag" style="background:#f5a04b33;color:var(--orange)">library</span>atk/</h3><p style="margin:0">protocol · driver (libusb1 async) · analysis · recordings · recorder CLI</p></div>
+      <div class="card"><h3><span class="tag" style="background:#3ccf9133;color:var(--green)">viewer</span>webapp/</h3><p style="margin:0">browser analyzer: live console, decoders, recording, search</p></div>
+      <div class="card"><h3><span class="tag" style="background:#ff6b7833;color:var(--red)">ai</span>mcp_server/</h3><p style="margin:0">MCP server — AI assistants drive the analyzer</p></div>
+      <div class="card"><h3><span class="tag" style="background:#a78bfa33;color:var(--purple)">data</span>data/ · firmware/</h3><p style="margin:0">recordings, filtered USB traces, test-signal firmware</p></div>
       <div class="card"><h3><span class="tag" style="background:#4f8cff33;color:var(--accent)">docs</span>docs/</h3><p style="margin:0">RE story, protocol spec, guides, this deck</p></div>
     </div>
     <div class="col shot"><img src="../images/webapp_overview.png" alt="web app"></div>
@@ -335,8 +335,8 @@ write(CMD_TRIGGER_CFG)  <span class="c"># 0x12</span></pre>
   <h2>A capture and a UART decode in a few lines</h2>
   <div class="row grow">
     <div class="col" style="flex:1.2;gap:16px">
-<pre><span class="a">from</span> atk_driver <span class="a">import</span> ATK
-<span class="a">import</span> atk_analysis <span class="a">as</span> A
+<pre><span class="a">from</span> atk.driver <span class="a">import</span> ATK
+<span class="a">from</span> atk <span class="a">import</span> analysis <span class="a">as</span> A
 
 <span class="a">with</span> ATK() <span class="a">as</span> dev:
     dev.init()            <span class="c"># boots (vendor init only if needed)</span>
@@ -352,7 +352,7 @@ print(<span class="g">""</span>.join(a[<span class="g">"text"</span>] <span clas
         <li>Signals stored as <b>edge lists</b> — 78 edges instead of 1.25 MB</li>
         <li>Decoders: <b>UART · SPI · I²C</b></li>
         <li>Export: <b>.sr</b> (PulseView), <b>.vcd</b>, <b>.csv</b></li>
-        <li><code>atk_record.py</code> — headless continuous recorder</li>
+        <li><code>python3 -m atk.record</code> — headless continuous recorder</li>
       </ul>
     </div>
   </div>
@@ -383,9 +383,9 @@ print(<span class="g">""</span>.join(a[<span class="g">"text"</span>] <span clas
     <div class="col" style="flex:1.15;gap:18px">
 <pre style="font-size:16px;line-height:1.5"><span class="a">AI assistant</span>  <span class="c">Claude Code, Claude Desktop, …</span>
    │  MCP (stdio)
-<span class="o">atk_mcp.py</span>    <span class="c">18 tools</span>
+<span class="o">mcp_server/</span>    <span class="c">18 tools</span>
    │  HTTP
-<span class="g">atk_server.py</span> ──► browser  <span class="c">sees every capture live</span>
+<span class="g">webapp/</span> ──► browser  <span class="c">sees every capture live</span>
    │  USB
 DL16 Plus</pre>
       <div class="callout" style="font-size:18px"><b>Ask in plain words:</b> "What's on the analyzer?" · "What is CH2 printing?" · "Wait until CH5 changes — I'm pressing the button."</div>

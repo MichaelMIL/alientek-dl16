@@ -1,6 +1,6 @@
 # MCP server — let an AI assistant drive the analyzer
 
-[`atk_mcp.py`](../atk_mcp.py) is a [Model Context Protocol](https://modelcontextprotocol.io)
+[`mcp_server/server.py`](../mcp_server/server.py) is a [Model Context Protocol](https://modelcontextprotocol.io)
 server. It gives AI assistants — Claude Code, Claude Desktop or any MCP client — tools to
 capture signals, measure them, decode UART / SPI / I²C, watch a serial line, wait for
 activity, export files and manage recordings.
@@ -18,7 +18,7 @@ Ask things like:
 ## How it works
 
 ```
-AI assistant ──stdio/MCP──► atk_mcp.py ──HTTP──► atk_server.py ──USB──► DL16 Plus
+AI assistant ──stdio/MCP──► mcp_server/server.py ──HTTP──► webapp/server.py ──USB──► DL16 Plus
                                                        │
                                      browser ◄─────────┘  (web UI shows the same captures live)
 ```
@@ -28,8 +28,8 @@ The MCP server does not open the USB device itself. It uses the web app's backen
 
 * the assistant and you share the analyzer — every capture the assistant takes appears
   live in the browser at <http://127.0.0.1:8080>;
-* if the backend isn't running, `atk_mcp.py` **starts it automatically** in the background
-  (logging to `atk_server.log`) and stops it again when the MCP session ends;
+* if the backend isn't running, `mcp_server/server.py` **starts it automatically** in the background
+  (logging to `data/atk_server.log`) and stops it again when the MCP session ends;
 * everything the backend does (vendor init after a power cycle, fast re-arm, edge-list
   storage) applies unchanged.
 
@@ -49,7 +49,7 @@ repository root and approve the **atk-logic** server when asked. Or register it 
 (works from any directory):
 
 ```bash
-claude mcp add atk-logic -- "$PWD/myenv/bin/python3" "$PWD/atk_mcp.py"
+claude mcp add atk-logic -- "$PWD/myenv/bin/python3" "$PWD/mcp_server/server.py"
 ```
 
 ### Claude Desktop / other clients
@@ -62,7 +62,7 @@ absolute paths:
   "mcpServers": {
     "atk-logic": {
       "command": "/path/to/alientek-dl16/myenv/bin/python3",
-      "args": ["/path/to/alientek-dl16/atk_mcp.py"]
+      "args": ["/path/to/alientek-dl16/mcp_server/server.py"]
     }
   }
 }
@@ -111,7 +111,7 @@ start of the capture**. `capture_id` defaults to the newest capture.
 | Tool | What it does |
 |------|--------------|
 | `export_capture(path, fmt, capture_id, all_captures, uart_channel, uart_baud)` | write `.sr` (PulseView), `.vcd` or decoded `.csv`; relative paths go to `exports/` |
-| `recording(on)` | save every new capture to `recordings/` |
+| `recording(on)` | save every new capture to `data/recordings/` |
 | `list_recordings()` / `load_recording(name)` | browse and load saved sessions |
 | `clear_captures()` | empty the in-memory capture list |
 
@@ -127,7 +127,7 @@ start of the capture**. `capture_id` defaults to the newest capture.
 ## Live test on hardware
 
 Tested on 2026-11-28 with the analyzer attached and the D1 mini `hello world` test signal on
-CH02 (see [hardware.md](hardware.md#test-signal-wemos-d1-mini)), driving `atk_mcp.py`
+CH02 (see [hardware.md](hardware.md#test-signal-wemos-d1-mini)), driving `mcp_server/server.py`
 through an MCP stdio client exactly as an assistant would. All 18 tools ran without errors.
 
 | Tool | Result |
@@ -140,7 +140,7 @@ through an MCP stdio client exactly as an assistant would. All 18 tools ran with
 | `uart_monitor` (6 s) | 8 timestamped `hello world` lines, 500 ms apart — the 4 missing messages fell into gaps between captures (~72 % coverage) |
 | `wait_for_activity` | triggered on the first capture containing a message; times out cleanly on an idle channel |
 | `start_continuous` / `stop_continuous` | `stop_after=3` stopped by itself; ~0.7 s per capture, 0 errors |
-| `recording`, `list_recordings`, `export_capture` | session saved to `recordings/`; `.sr` written |
+| `recording`, `list_recordings`, `export_capture` | session saved to `data/recordings/`; `.sr` written |
 
 **`capture()`**
 
@@ -244,11 +244,11 @@ Error executing tool capture: analyzer error: analyzer 1a86:ffcc not found (plug
 
 ## Notes
 
-* **One owner.** The backend owns the USB device. Don't run `atk_record.py` or `stream.py`
+* **One owner.** The backend owns the USB device. Don't run `python3 -m atk.record` or the legacy scripts
   while it is running.
 * **Gaps.** Continuous capture records ~75 % of the time (500 ms windows, ~150–200 ms
   gaps), so `uart_monitor` can miss lines; it marks lines cut by a gap with `⋯`.
 * **Fixed acquisition.** 20 MS/s and 10 M samples per capture — see
   [protocol.md §8](protocol.md#8-unknowns).
 * **Testing without hardware.** Start the backend with `--no-connect`, then
-  `load_recording("20261126-233904")` — all analysis tools work on recorded data.
+  `load_recording("20261128-175432")` — all analysis tools work on recorded data.

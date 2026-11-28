@@ -1,5 +1,5 @@
 """
-atk_analysis.py — signal processing for ATK captures.
+atk.analysis — signal processing for ATK captures.
 
 A channel is stored as an edge list (`Signal`): initial level + sorted sample indices
 where the level toggles. That is lossless, tiny for typical signals, and makes

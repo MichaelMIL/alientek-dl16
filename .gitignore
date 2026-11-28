@@ -6,19 +6,17 @@ __pycache__/
 .claude/
 
 # private: full flash image of the test board (may contain Wi-Fi credentials)
-d1mini_backup.bin
+firmware/d1mini_backup.bin
+*.flash-backup.bin
 
-# large raw dumps (regenerable with stream.py / atk_record.py)
-atk_live_capture_dump.txt
-capture_stream.bin
-capture_hello.bin
-capture_live.bin
+# large local-only files: raw stream dumps, hex dumps (regenerable)
+data/raw/
 
 # raw usbmon traces record the whole USB bus (keyboard, mouse, …).
 # Only the analyzer-filtered copies are published.
-usb_captures/*
-!usb_captures/*.analyzer.pcapng
+data/usb_captures/*
+!data/usb_captures/*.analyzer.pcapng
 
 # runtime output
-atk_server.log
-exports/
+data/atk_server.log
+data/exports/

@@ -4,7 +4,7 @@
 |----------|----------|
 | [reverse-engineering.md](reverse-engineering.md) | **How the USB protocol was reverse-engineered** — tools, every phase, dead ends, timeline, open problems |
 | [protocol.md](protocol.md) | Protocol reference — endpoints, every command byte-for-byte, responses, boot and capture sequences, stream and sample format |
-| [python-library.md](python-library.md) | `atk_driver` / `atk_analysis` API, file formats, `atk_record.py` CLI, other scripts |
+| [python-library.md](python-library.md) | `atk.driver` / `atk.analysis` API, file formats, `atk/record.py` CLI, other scripts |
 | [web-app.md](web-app.md) | The **ATK Logic** web app — usage guide with screenshots, keyboard shortcuts, HTTP/WebSocket API, architecture |
 | [mcp-server.md](mcp-server.md) | **MCP server** — let AI assistants (Claude Code, Claude Desktop, …) control the analyzer: setup, tools, example session |
 | [hardware.md](hardware.md) | The DL16 Plus (photos, specs, pinout) and the D1 mini test-signal rig (wiring, firmware, flashing) |
@@ -41,11 +41,11 @@ google-chrome --headless=new --no-pdf-header-footer \
 ```bash
 source myenv/bin/activate
 
-# diagrams (the UART figure is drawn from capture_hello.bin / recordings/)
+# diagrams (the UART figure is drawn from data/raw/capture_hello.bin / data/recordings/)
 python3 docs/tools/make_diagrams.py
 
 # web-app screenshots: start a server with captures in memory, then
-python3 atk_server.py --port 8090 --no-connect &
+python3 -m webapp --port 8090 --no-connect &
 python3 docs/tools/screenshots.py --url http://127.0.0.1:8090 --recording 20261126-233904
 # (with the analyzer attached, drop --no-connect so the status shows "ready")
 

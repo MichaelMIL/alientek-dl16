@@ -1,19 +1,20 @@
 """
-atk_mcp.py — MCP server for controlling the ATK DL16 Plus logic analyzer.
+mcp_server — MCP server for controlling the ATK DL16 Plus logic analyzer.
 
 Lets an AI assistant (Claude Code, Claude Desktop, any MCP client) capture signals,
 measure them, decode UART / SPI / I²C, watch a serial line, wait for activity, export
 files and manage recordings.
 
-It drives the analyzer through the web app's backend (atk_server.py) over HTTP, so
+It drives the analyzer through the web viewer's backend (webapp/server.py) over HTTP, so
 everything it captures also shows up live in the browser UI. If the backend isn't
 running, it is started automatically (and stopped again when the MCP session ends).
 
 Run (stdio transport):
-    myenv/bin/python3 atk_mcp.py
+    myenv/bin/python3 -m mcp_server            # from the repository root
+    myenv/bin/python3 mcp_server/server.py     # or by path, from anywhere
 
 Register with Claude Code (from the repo root):
-    claude mcp add atk-logic -- "$PWD/myenv/bin/python3" "$PWD/atk_mcp.py"
+    claude mcp add atk-logic -- "$PWD/myenv/bin/python3" "$PWD/mcp_server/server.py"
 or use the project's .mcp.json.
 
 Environment:
@@ -33,7 +34,7 @@ from contextlib import asynccontextmanager
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # repository root
 URL = os.environ.get("ATK_URL", "http://127.0.0.1:8080").rstrip("/")
 AUTOSTART = os.environ.get("ATK_AUTOSTART", "1") != "0"
 KEEP_SERVER = os.environ.get("ATK_KEEP_SERVER", "0") == "1"
@@ -82,7 +83,7 @@ def log(msg: str):
 
 def _stop_server():
     if _server_proc and _server_proc.poll() is None and not KEEP_SERVER:
-        log("stopping auto-started atk_server.py")
+        log("stopping auto-started web viewer backend")
         _server_proc.terminate()
         try:
             _server_proc.wait(5)
@@ -109,19 +110,20 @@ async def _alive(s: aiohttp.ClientSession) -> bool:
 
 
 async def api() -> aiohttp.ClientSession:
-    """HTTP session to the backend; starts atk_server.py if it isn't running."""
+    """HTTP session to the backend; starts the web viewer backend (python -m webapp) if it isn't running."""
     global _server_proc
     s = await _sess()
     if await _alive(s):
         return s
     if not AUTOSTART:
-        raise ToolError(f"ATK backend not reachable at {URL} (start it: python3 atk_server.py)")
+        raise ToolError(f"ATK backend not reachable at {URL} (start it: python3 -m webapp)")
     if _server_proc is None or _server_proc.poll() is not None:
         port = URL.rsplit(":", 1)[-1].split("/")[0]
-        logf = open(os.path.join(HERE, "atk_server.log"), "a")
-        log(f"starting atk_server.py on port {port}")
-        _server_proc = subprocess.Popen([sys.executable, os.path.join(HERE, "atk_server.py"), "--port", port],
-                                        cwd=HERE, stdout=logf, stderr=subprocess.STDOUT,
+        os.makedirs(os.path.join(ROOT, "data"), exist_ok=True)
+        logf = open(os.path.join(ROOT, "data", "atk_server.log"), "a")
+        log(f"starting web viewer backend (python -m webapp) on port {port}")
+        _server_proc = subprocess.Popen([sys.executable, "-m", "webapp", "--port", port],
+                                        cwd=ROOT, stdout=logf, stderr=subprocess.STDOUT,
                                         stdin=subprocess.DEVNULL)
     for _ in range(100):
         await asyncio.sleep(0.2)
@@ -129,7 +131,7 @@ async def api() -> aiohttp.ClientSession:
             return s
         if _server_proc.poll() is not None:
             break
-    raise ToolError("could not start atk_server.py — see atk_server.log")
+    raise ToolError("could not start the web viewer backend — see data/atk_server.log")
 
 
 async def request(method: str, path: str, *, params: dict | None = None, body: dict | None = None,
@@ -673,9 +675,9 @@ async def export_capture(path: str, fmt: Literal["sr", "vcd", "csv"] = "sr", cap
                          all_captures: bool = False, uart_channel: int | None = None, uart_baud: int = 115200) -> str:
     """Save a capture to a file: 'sr' (sigrok/PulseView), 'vcd', or 'csv' (decoded data —
     give uart_channel/uart_baud). all_captures=True exports every capture in memory (.vcd keeps
-    real timing and gaps). Relative paths are relative to the repository's exports/ folder."""
+    real timing and gaps). Relative paths are relative to the repository's data/exports/ folder."""
     if not os.path.isabs(path):
-        path = os.path.join(HERE, "exports", path)
+        path = os.path.join(ROOT, "data", "exports", path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     ids = "all" if all_captures else [(await resolve_capture(capture_id))["id"]]
     decs = []
@@ -692,7 +694,7 @@ async def export_capture(path: str, fmt: Literal["sr", "vcd", "csv"] = "sr", cap
 
 @mcp.tool()
 async def recording(on: bool) -> str:
-    """Start or stop saving every new capture to disk (recordings/<date-time>/)."""
+    """Start or stop saving every new capture to disk (data/recordings/<date-time>/)."""
     await post("/api/record", {"on": on})
     await asyncio.sleep(0.3)
     st = await status()
@@ -730,13 +732,13 @@ async def clear_captures() -> str:
 @mcp.resource("atk://docs/protocol", name="protocol", mime_type="text/markdown",
               description="USB protocol reference of the ATK DL16 Plus")
 def protocol_doc() -> str:
-    return open(os.path.join(HERE, "docs", "protocol.md")).read()
+    return open(os.path.join(ROOT, "docs", "protocol.md")).read()
 
 
 @mcp.resource("atk://docs/hardware", name="hardware", mime_type="text/markdown",
               description="Analyzer specs, pinout and the test-signal setup")
 def hardware_doc() -> str:
-    return open(os.path.join(HERE, "docs", "hardware.md")).read()
+    return open(os.path.join(ROOT, "docs", "hardware.md")).read()
 
 
 if __name__ == "__main__":

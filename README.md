@@ -20,8 +20,8 @@ logic analyzer, plus a browser-based analyzer app built on it.
 * **Web app** — waveform viewer with zoom/pan/cursors/measurements, live serial console,
   capture history, software trigger, recording to disk, search, light/dark themes.
 * **Export** — sigrok `.sr` (PulseView), `.vcd` (with real timing across captures), `.csv`.
-* **Headless recorder** — `atk_record.py` for long unattended sessions.
-* **MCP server** — `atk_mcp.py` lets AI assistants capture, measure and decode
+* **Headless recorder** — `atk/record.py` for long unattended sessions.
+* **MCP server** — `mcp_server/server.py` lets AI assistants capture, measure and decode
   ("what is CH2 printing?") — captures show up live in the web app. All 18 tools tested
   live on the hardware ([results](docs/mcp-server.md#live-test-on-hardware)).
 * **Protocol documentation** — every command, response and stream field written down.
@@ -43,19 +43,19 @@ echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="ffcc", MODE="0
 sudo udevadm control --reload-rules && sudo udevadm trigger
 
 # 3a. web app
-python3 atk_server.py --open                 # → http://127.0.0.1:8080
+python3 -m webapp --open                 # → http://127.0.0.1:8080
 
 # 3b. or let an AI assistant drive it (Claude Code picks up .mcp.json in this repo)
-claude mcp add atk-logic -- "$PWD/myenv/bin/python3" "$PWD/atk_mcp.py"
+claude mcp add atk-logic -- "$PWD/myenv/bin/python3" "$PWD/mcp_server/server.py"
 
 # 3c. or record from the command line
-python3 atk_record.py --uart 2:115200        # prints decoded UART on CH02, saves to recordings/
+python3 -m atk.record --uart 2:115200        # prints decoded UART on CH02, saves to data/recordings/
 ```
 
 ```python
 # 3d. or use the library
-from atk_driver import ATK
-import atk_analysis as A
+from atk.driver import ATK
+from atk import analysis as A
 
 with ATK() as dev:
     dev.init()
@@ -105,21 +105,18 @@ Details: [docs/protocol.md](docs/protocol.md).
 ## Project layout
 
 ```
-atk_driver.py        driver: init / boot / capture (libusb1, async)
-atk_analysis.py      edge lists, decoders, exporters
-atk_server.py        web app backend (aiohttp)
-web/                 web app front end (HTML/CSS/JS, no build step)
-atk_record.py        headless continuous recorder
-atk_mcp.py           MCP server (AI-assistant control, via the web backend)
-.mcp.json            registers atk_mcp.py with Claude Code in this repo
-boot.py              protocol constants + standalone boot test
-esp_hello/main.py    MicroPython test signal for a Wemos D1 mini
-docs/                documentation, images, image-generation tools
-recordings/          saved sessions (from Rec / atk_record.py)
-usb_captures/        Wireshark traces of the vendor app (filtered to the analyzer's traffic)
-stream.py, decode.py, capture.py, usb_connect.py, …   earlier experiments
-boot_sequence.md, boot_no_wait.md                      early notes (superseded by docs/)
+atk/                 Python library — protocol, driver, analysis, recordings, recorder CLI
+webapp/              web viewer — server.py (aiohttp backend) + static/ (HTML/CSS/JS)
+mcp_server/          MCP server for AI assistants (drives the analyzer via webapp)
+.mcp.json            registers mcp_server with Claude Code in this repo
+data/                recordings/, filtered USB traces, samples (big raw dumps: data/raw/, gitignored)
+docs/                documentation, presentation, images, image-generation tools
+firmware/            MicroPython test signal for a Wemos D1 mini
+legacy/              early reverse-engineering scripts (boot.py, capture.py, stream.py, …)
+tools/               Wireshark/pcap export helpers
 ```
+
+Each directory has its own README.
 
 ## License
 

@@ -1,22 +1,27 @@
 """
-atk_record.py — headless continuous recording (no browser needed).
+atk.record — headless continuous recording (no browser needed).
 
-Captures back-to-back, saves every capture to recordings/<timestamp>/ (same format the
+Captures back-to-back, saves every capture to data/recordings/<timestamp>/ (same format the
 web app loads via "Recordings"), and optionally prints decoded UART text live.
 
-  python3 atk_record.py                          # record until Ctrl+C
-  python3 atk_record.py --captures 100           # stop after 100 captures
-  python3 atk_record.py --minutes 10 --uart 2:115200
-  python3 atk_record.py --activity-only --no-save --uart 2:115200   # live serial monitor
+  python3 -m atk.record                          # record until Ctrl+C
+  python3 -m atk.record --captures 100           # stop after 100 captures
+  python3 -m atk.record --minutes 10 --uart 2:115200
+  python3 -m atk.record --activity-only --no-save --uart 2:115200   # live serial monitor
 
-Stop the web server first — only one process can own the analyzer.
+Stop the web viewer (python3 -m webapp) first — only one process can own the analyzer.
 """
 import argparse, json, os, signal, sys, time
 from datetime import datetime
 
-import atk_driver as D
-import atk_analysis as A
-from atk_server import Cap, save_capture, REC_DIR
+import os as _os, sys as _sys
+_ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+if _ROOT not in _sys.path:                      # allow `python3 atk/<module>.py` as well as `-m`
+    _sys.path.insert(0, _ROOT)
+
+from atk import driver as D
+from atk import analysis as A
+from atk.recordings import Cap, save_capture, REC_DIR
 
 
 def main():
@@ -40,7 +45,7 @@ def main():
         out = os.path.join(REC_DIR, datetime.now().strftime("%Y%m%d-%H%M%S"))
         os.makedirs(out, exist_ok=True)
         json.dump({"started": time.time(), "rate": D.SAMPLE_RATE, "depth": D.DEPTH,
-                   "names": [f"CH{c + 1:02d}" for c in range(D.NCH)], "tool": "atk_record.py"},
+                   "names": [f"CH{c + 1:02d}" for c in range(D.NCH)], "tool": "atk.record"},
                   open(os.path.join(out, "session.json"), "w"))
         print(f"recording to {out}", file=sys.stderr)
 

@@ -31,7 +31,7 @@ PulseView.
 ```bash
 cd alientek
 source myenv/bin/activate          # first time: pip install -r requirements.txt
-python3 atk_server.py --open       # → http://127.0.0.1:8080
+python3 -m webapp --open       # → http://127.0.0.1:8080
 ```
 
 | Option | Default | Meaning |
@@ -47,7 +47,7 @@ may flash up for a few seconds. The status pill turns green (**ready · rev a fw
 the device is booted.
 
 The front end is plain HTML/CSS/JavaScript with no build step and no internet access needed.
-Stop the server with Ctrl+C (or `pkill -f atk_server.py` if it runs in the background).
+Stop the server with Ctrl+C (or `pkill -f 'python3 -m webapp'` if it runs in the background).
 
 ---
 
@@ -160,13 +160,13 @@ Settings (gear icon) for unattended runs:
 | **Captures kept in memory** | ring-buffer size (default 200). Captures are stored as edge lists, so even thousands of typical captures fit in memory |
 | **Re-arm mode** | `fast` (STOP only, default) or `full` (the vendor's re-arm sequence, ~3.5 s/capture) |
 
-**Rec** saves every capture to `recordings/<date-time>/` (about 3.6 KB per capture for a
+**Rec** saves every capture to `data/recordings/<date-time>/` (about 3.6 KB per capture for a
 simple signal). **Recordings** lists saved sessions; **Load** brings one back into the viewer
 with its original timing and gaps.
 
 ![Recordings dialog](images/webapp_recordings.png)
 
-For long unattended recordings without a browser use [`atk_record.py`](python-library.md#atk_recordpy--headless-recorder).
+For long unattended recordings without a browser use [`atk/record.py`](python-library.md#atkrecord--headless-recorder).
 
 ---
 
@@ -289,15 +289,15 @@ Server → client events (JSON):
 
 ![Software architecture](images/architecture.svg)
 
-* **`atk_server.py`** (aiohttp). A **worker thread** owns the USB device and runs commands
+* **`webapp/server.py`** (aiohttp). A **worker thread** owns the USB device and runs commands
   from a queue (connect, capture, start/stop, settings, record); in continuous mode it
   captures in a loop. Each capture is converted to 16 edge lists (~50 ms) and stored in a
   ring buffer. Heavy requests (waveform summaries, decoding, exports) run in a thread pool.
   Events reach browsers over the WebSocket.
-* **`web/`** — `index.html`, `style.css`, `app.js`. The waveform is drawn on a `<canvas>`
+* **`webapp/static/`** — `index.html`, `style.css`, `app.js`. The waveform is drawn on a `<canvas>`
   from cached summaries; the client fetches a range three times wider than the view so
   panning is instant.
-* **`atk_driver.py` / `atk_analysis.py`** — see [python-library.md](python-library.md).
+* **`atk/driver.py` / `atk/analysis.py`** — see [python-library.md](python-library.md).
 
 ---
 
@@ -307,7 +307,7 @@ Server → client events (JSON):
 |---------|-----|
 | Status **error: analyzer 1a86:ffcc not found** | plug in the analyzer; check the udev rule; press **Connect** |
 | **connect failed: no identity response** and ATK-Logic doesn't open | the server needs a graphical session (`DISPLAY`) to run the vendor init after a power-up |
-| Device busy / can't claim interface | another program owns it — close ATK-Logic, `atk_record.py`, `stream.py` or a second server |
+| Device busy / can't claim interface | another program owns it — close ATK-Logic, `python3 -m atk.record`, legacy scripts or a second server |
 | Log shows `capture failed: incomplete capture` | usually USB bandwidth — avoid other busy devices on the same USB controller; the next capture is unaffected |
 | Status pill says **server offline** | the server stopped; the page reconnects automatically when it's back |
 | Decoder shows nothing | check the channel assignment and baud rate; zoom in — decoded boxes only get labels when wide enough |

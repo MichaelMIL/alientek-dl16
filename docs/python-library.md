@@ -1,15 +1,18 @@
 # Python library
 
-Three modules make up the reusable part of the project:
+The library lives in [`atk/`](../atk). It depends only on `numpy` and `libusb1`; the
+[web viewer](web-app.md) (`webapp/`) and the [MCP server](mcp-server.md) (`mcp_server/`)
+are separate packages built on top of it.
 
 | Module | What it does |
 |--------|--------------|
-| [`atk_driver.py`](../atk_driver.py) | Talks to the analyzer: power-up init, boot, capture, re-arm. One `libusb1` handle, async streaming. |
-| [`atk_analysis.py`](../atk_analysis.py) | Works on captured data: edge lists, waveform summaries, measurements, UART/SPI/I²C decoders, `.sr` / `.vcd` / `.csv` export. No USB dependency. |
-| [`boot.py`](../boot.py) | The protocol constants: every command payload (verbatim from vendor traces) and response parsers. Also runnable as a standalone boot test. |
+| [`atk/protocol.py`](../atk/protocol.py) | The protocol constants: every command payload (verbatim from vendor traces) and response parsers. |
+| [`atk/driver.py`](../atk/driver.py) | Talks to the analyzer: power-up init, boot, capture, re-arm. One `libusb1` handle, async streaming. |
+| [`atk/analysis.py`](../atk/analysis.py) | Works on captured data: edge lists, waveform summaries, measurements, UART/SPI/I²C decoders, `.sr` / `.vcd` / `.csv` export. No USB dependency. |
+| [`atk/recordings.py`](../atk/recordings.py) | Capture container and the on-disk recording format. |
+| [`atk/record.py`](../atk/record.py) | The [headless recorder](#atkrecord--headless-recorder) CLI. |
 
-Plus two command-line tools: [`atk_record.py`](#atk_recordpy--headless-recorder) and the
-web app's server ([web-app.md](web-app.md)).
+Run code from the repository root (or put it on `PYTHONPATH`) so `import atk` resolves.
 
 ![Software architecture](images/architecture.svg)
 
@@ -37,8 +40,8 @@ pip install -r requirements.txt
 ## Quick start
 
 ```python
-from atk_driver import ATK
-import atk_analysis as A
+from atk.driver import ATK
+from atk import analysis as A
 
 with ATK() as dev:
     dev.init()                  # boots; runs ATK-Logic once if the device was power-cycled
@@ -67,7 +70,7 @@ with ATK(verbose=False) as dev:
 
 ---
 
-## `atk_driver` reference
+## `atk.driver` reference
 
 ### Constants
 
@@ -126,7 +129,7 @@ Attributes: `identity` (dict: `revision`, `fw_major`, `fw_minor`, …), `state`
 
 ---
 
-## `atk_analysis` reference
+## `atk.analysis` reference
 
 ### Signals as edge lists
 
@@ -207,9 +210,9 @@ I²C with ACK/NACK), and UART on real captures.
 
 ## File formats
 
-### Recordings (`recordings/<YYYYmmdd-HHMMSS>/`)
+### Recordings (`data/recordings/<YYYYmmdd-HHMMSS>/`)
 
-Written by the web app's **Rec** button and by `atk_record.py`, read by the web app's
+Written by the web app's **Rec** button and by `atk/record.py`, read by the web app's
 **Recordings** dialog.
 
 * `session.json` — `{"started": <epoch>, "rate": 20000000, "depth": 10000000, "names": [...]}`
@@ -225,27 +228,27 @@ Written by the web app's **Rec** button and by `atk_record.py`, read by the web 
 A typical 500 ms capture is ~3.6 KB on disk (vs 20 MB raw).
 
 ```python
-from atk_server import load_capture_file
-t, sigs = load_capture_file("recordings/20261126-233904/cap_000001.npz")
+from atk.recordings import load_capture_file
+t, sigs = load_capture_file("data/recordings/20261126-233904/cap_000001.npz")
 ```
 
 ### Raw stream dumps (`*.bin`)
 
-`stream.py --out file.bin` writes the raw stream; `atk_driver.split_channels()` or
-`decode.py` parse it.
+`legacy/stream.py --out file.bin` writes the raw stream; `atk.driver.split_channels()` or
+`legacy/decode.py` parse it.
 
 ---
 
-## `atk_record.py` — headless recorder
+## `atk.record` — headless recorder
 
 Records back-to-back captures without a browser, saves them as a recording, and can print
 decoded UART text live.
 
 ```bash
-python3 atk_record.py                                  # record until Ctrl+C
-python3 atk_record.py --captures 100                   # stop after 100 captures
-python3 atk_record.py --minutes 10 --uart 2:115200     # print CH02 UART while recording
-python3 atk_record.py --activity-only --no-save --uart 2:115200   # live serial monitor
+python3 -m atk.record                                  # record until Ctrl+C
+python3 -m atk.record --captures 100                   # stop after 100 captures
+python3 -m atk.record --minutes 10 --uart 2:115200     # print CH02 UART while recording
+python3 -m atk.record --activity-only --no-save --uart 2:115200   # live serial monitor
 ```
 
 | Option | Meaning |
@@ -254,13 +257,13 @@ python3 atk_record.py --activity-only --no-save --uart 2:115200   # live serial 
 | `--minutes M` | stop after M minutes |
 | `--uart CH:BAUD` | decode UART on channel CH (1–16) and print lines (repeatable) |
 | `--activity-only` | discard captures without any edges |
-| `--no-save` | don't write to `recordings/` |
+| `--no-save` | don't write to `data/recordings/` |
 | `--rearm fast\|full` | re-arm mode |
 
 Example output with the D1 mini test signal:
 
 ```
-recording to recordings/20261126-233904
+recording to data/recordings/20261126-233904
 analyzer ready — Ctrl+C to stop
 23:39:07.951  hello world
 23:39:08.451  hello world
@@ -276,14 +279,14 @@ analyzer ready — Ctrl+C to stop
 
 ## Other scripts
 
-| Script | Status | Purpose |
-|--------|--------|---------|
-| `boot.py` | current (constants) | `python3 boot.py [--no-wait]` — standalone boot test with verbose packet logging |
-| `stream.py` | superseded | one-shot capture to a `.bin` (`--seconds`, `--urbs`, `--out`) |
-| `decode.py` | superseded | `.bin` → per-channel stats, UART decode, `--vcd`, `--sr` |
-| `capture.py` | superseded | first end-to-end attempt (pyusb, synchronous) |
-| `usb_connect.py`, `start_seq.py`, `get_chunk.py`, `test_endpoints.py`, `diag.py` | early experiments | connection tests, command replay, libusb diagnostics |
-| `pcap_to_json.py`, `pcap_fields.py`, `pcap_dump.py` | tooling | export Wireshark captures to JSON / TSV / hex |
-| `docs/tools/make_diagrams.py` | docs | regenerate the SVG diagrams in `docs/images/` |
-| `docs/tools/screenshots.py` | docs | regenerate the web-app screenshots (headless Chrome) |
-| `docs/tools/xwd2png.py` | docs | convert an `xwd` window dump to PNG |
+| Script | Purpose |
+|--------|---------|
+| `legacy/boot.py` | first working boot sequence — `cd legacy && python3 boot.py --no-wait` |
+| `legacy/stream.py` | one-shot capture to a raw `.bin` (`--seconds`, `--urbs`, `--out`) |
+| `legacy/decode.py` | raw `.bin` → per-channel stats, UART decode, `--vcd`, `--sr` |
+| `legacy/capture.py` | first end-to-end attempt (pyusb, synchronous) |
+| `legacy/usb_connect.py`, `start_seq.py`, `get_chunk.py`, `test_endpoints.py`, `diag.py` | connection tests, command replay, libusb diagnostics |
+| `tools/pcap_to_json.py`, `pcap_fields.py`, `pcap_dump.py` | export Wireshark captures to JSON / TSV / hex |
+| `docs/tools/make_diagrams.py` | regenerate the SVG diagrams in `docs/images/` |
+| `docs/tools/screenshots.py` | regenerate the web-app screenshots (headless Chrome) |
+| `docs/tools/xwd2png.py` | convert an `xwd` window dump to PNG |

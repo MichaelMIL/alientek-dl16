@@ -35,7 +35,7 @@ After power-up the device does not answer any IN request until the vendor app ha
 initialised it (presumably loading the FPGA). **Confirmed workaround:** start
 `/opt/apps/atk-logic/ATK-Logic`, wait for the log line containing `设备连接成功`
 ("device connected"), then kill it with **SIGKILL** — a normal exit de-initialises the
-device. The state survives until the device loses power. `atk_driver.ATK.init()` does this
+device. The state survives until the device loses power. `atk.driver.ATK.init()` does this
 automatically when the probe gets no answer.
 
 ## 3. Command formats
