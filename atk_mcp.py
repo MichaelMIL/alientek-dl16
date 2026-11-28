@@ -179,6 +179,19 @@ async def ensure_ready(timeout: float = 60) -> dict:
     raise ToolError(f"analyzer not ready after {timeout:.0f} s (state {st['state']})")
 
 
+async def settle(settings: dict | None = None, timeout: float = 4.0):
+    """Wait until the worker has stopped the run (and applied `settings`) — commands are
+    queued behind a capture that may still be in flight."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        st = await status()
+        if not st["continuous"] and st["state"] != "capturing" and \
+                all(st["settings"].get(k) == v for k, v in (settings or {}).items()):
+            return st
+        await asyncio.sleep(0.15)
+    return await status()
+
+
 async def captures() -> list[dict]:
     return await get("/api/captures")
 
@@ -385,8 +398,7 @@ async def start_continuous(keep: Literal["all", "activity"] = "all", trigger_cha
 async def stop_continuous() -> str:
     """Stop a continuous run."""
     await post("/api/stop")
-    await asyncio.sleep(0.8)
-    st = await status()
+    st = await settle()
     return f"Stopped. {st['stats'].get('captures', 0)} captures taken in total; {len(await captures())} in memory."
 
 
@@ -409,8 +421,10 @@ async def wait_for_activity(channels: list[int] | None = None, timeout_s: float 
         await post("/api/stop")
         return f"No activity on {', '.join(f'CH{c + 1:02d}' for c in want) if channels else 'any channel'} within {timeout_s:.0f} s."
     finally:
-        await post("/api/settings", {k: old[k] for k in ("keep", "keep_channels", "stop_after", "stop_on_activity")})
-    await post("/api/stop")
+        restore = {k: old[k] for k in ("keep", "keep_channels", "stop_after", "stop_on_activity")}
+        await post("/api/stop")
+        await post("/api/settings", restore)
+        await settle(restore)
     return "Triggered.\n" + await capture_summary(meta, channels)
 
 
@@ -488,7 +502,12 @@ async def decode(protocol: Literal["uart", "spi", "i2c"], capture_id: int | None
         elif protocol == "uart" and (fmt or "ascii") == "ascii":
             for row, text in uart_text(ann).items():
                 out.append(f"  {row} (first byte at {ann[0]['s'] / 20e6 * 1e3:.3f} ms):")
+                if len(text) > 3000:
+                    text = text[:3000] + f" … ({len(text) - 3000} more chars)"
                 out += ["    " + l for l in text.rstrip("\n").split("\n")]
+            if errs > len(ann) / 2:
+                out.append("  ⚠ most bytes have framing/parity errors — wrong baud rate, polarity, "
+                           "or a noisy line (check the ground connection)")
         else:
             byrow: dict[str, list[str]] = {}
             for a in ann:
@@ -511,8 +530,12 @@ async def uart_monitor(channel: int, baud: int = 115200, duration_s: float = 5, 
                          0, 0, 8, None, None, "ascii")
     caps = await captures()
     last = caps[-1]["id"] if caps else 0
-    was_running = (await status())["continuous"]
+    st = await status()
+    was_running = st["continuous"]
+    old = {k: st["settings"][k] for k in ("keep", "keep_channels", "stop_after", "stop_on_activity")}
     if not was_running:
+        # don't inherit a stop_after / trigger left over from an earlier start_continuous()
+        await post("/api/settings", {"keep": "all", "keep_channels": [], "stop_after": 0, "stop_on_activity": False})
         await post("/api/start")
     lines, partial, n = [], "", 0
     end = time.monotonic() + duration_s
@@ -535,10 +558,15 @@ async def uart_monitor(channel: int, baud: int = 115200, duration_s: float = 5, 
                         partial, t_line = "", None
                     elif v != 13:
                         partial += a["text"] if len(a["text"]) == 1 else f"<{a['text']}>"
+                        if len(partial) > 240:
+                            lines.append(f"{wall(t_line)}  {partial} ↩")
+                            partial, t_line = "", None
             await asyncio.sleep(0.2)
     finally:
         if not was_running:
             await post("/api/stop")
+            await post("/api/settings", old)
+            await settle(old)
     if partial:
         lines.append(f"(unterminated) {partial}")
     head = f"UART CH{channel:02d} @ {baud} baud for {duration_s:.1f} s — {n} captures, {len(lines)} lines"
