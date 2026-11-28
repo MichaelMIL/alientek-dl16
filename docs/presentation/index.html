@@ -56,6 +56,9 @@
   th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); color: var(--muted); }
   th { color: var(--text); font-size: 15px; text-transform: uppercase; letter-spacing: 1px; }
   td.hl { color: var(--green); font-weight: 700; }
+  .tight .card { padding: 11px 18px; }
+  .tight .card h3 { font-size: 18px; margin-bottom: 3px; }
+  .tight .card p { font-size: 16px; }
   .footer { position: absolute; left: 72px; right: 72px; bottom: 22px; display: flex; justify-content: space-between; font: 12px var(--mono); color: var(--faint); }
   .pill { display: inline-block; padding: 6px 14px; border-radius: 99px; border: 1px solid var(--line); background: var(--panel2); font: 14px var(--mono); color: var(--muted); margin: 0 8px 8px 0; }
   .callout { border-left: 4px solid var(--accent); padding: 12px 18px; background: rgba(79,140,255,.08); border-radius: 0 10px 10px 0; font-size: 20px; color: var(--text); }
@@ -84,9 +87,9 @@
     <div class="col" style="flex:1.25">
       <div class="kicker">Reverse engineering · USB · Python</div>
       <h1>Taking control of the<br>ATK DL16 Plus</h1>
-      <p style="font-size:24px;max-width:620px">How a closed USB logic analyzer became an open Python driver, a protocol spec and a browser-based analyzer app.</p>
+      <p style="font-size:24px;max-width:620px">How a closed USB logic analyzer became an open Python driver, a protocol spec, a browser-based analyzer app and an MCP server for AI assistants.</p>
       <div style="margin-top:22px">
-        <span class="pill">16 channels</span><span class="pill">20 MS/s</span><span class="pill">0 frames lost</span><span class="pill">MIT</span>
+        <span class="pill">16 channels</span><span class="pill">20 MS/s</span><span class="pill">0 frames lost</span><span class="pill">MCP</span><span class="pill">MIT</span>
       </div>
       <p class="mono" style="margin-top:22px;font-size:16px;color:var(--accent)">github.com/MichaelMIL/alientek-dl16</p>
     </div>
@@ -124,10 +127,11 @@
   <div class="kicker">The repository</div>
   <h2>What we ended up with</h2>
   <div class="row grow">
-    <div class="col" style="flex:.85;gap:12px">
+    <div class="col tight" style="flex:.85;gap:10px">
       <div class="card"><h3><span class="tag" style="background:#f5a04b33;color:var(--orange)">driver</span>atk_driver.py</h3><p style="margin:0">boot, capture, re-arm — libusb1 async streaming</p></div>
       <div class="card"><h3><span class="tag" style="background:#a78bfa33;color:var(--purple)">analysis</span>atk_analysis.py</h3><p style="margin:0">edge lists, UART / SPI / I²C, .sr / .vcd / .csv</p></div>
       <div class="card"><h3><span class="tag" style="background:#3ccf9133;color:var(--green)">app</span>atk_server.py + web/</h3><p style="margin:0">browser analyzer: live console, recording, search</p></div>
+      <div class="card"><h3><span class="tag" style="background:#ff6b7833;color:var(--red)">ai</span>atk_mcp.py</h3><p style="margin:0">MCP server — AI assistants drive the analyzer</p></div>
       <div class="card"><h3><span class="tag" style="background:#4f8cff33;color:var(--accent)">docs</span>docs/</h3><p style="margin:0">RE story, protocol spec, guides, this deck</p></div>
     </div>
     <div class="col shot"><img src="../images/webapp_overview.png" alt="web app"></div>
@@ -371,7 +375,66 @@ print(<span class="g">""</span>.join(a[<span class="g">"text"</span>] <span clas
   </div>
 </section>
 
-<!-- 17 · numbers -->
+<!-- 17 · mcp -->
+<section class="slide">
+  <div class="kicker">Using it · AI assistants</div>
+  <h2>An MCP server: let the AI drive the analyzer</h2>
+  <div class="row grow">
+    <div class="col" style="flex:1.15;gap:18px">
+<pre style="font-size:16px;line-height:1.5"><span class="a">AI assistant</span>  <span class="c">Claude Code, Claude Desktop, …</span>
+   │  MCP (stdio)
+<span class="o">atk_mcp.py</span>    <span class="c">18 tools</span>
+   │  HTTP
+<span class="g">atk_server.py</span> ──► browser  <span class="c">sees every capture live</span>
+   │  USB
+DL16 Plus</pre>
+      <div class="callout" style="font-size:18px"><b>Ask in plain words:</b> "What's on the analyzer?" · "What is CH2 printing?" · "Wait until CH5 changes — I'm pressing the button."</div>
+      <ul style="font-size:17px">
+        <li>Works with <b>Claude Code</b> (repo ships a <code>.mcp.json</code>), Claude Desktop, any MCP client</li>
+        <li>Starts the backend if needed and stops it afterwards</li>
+      </ul>
+    </div>
+    <div class="col" style="gap:12px">
+      <div class="card"><h3><span class="tag" style="background:#f5a04b33;color:var(--orange)">device</span>capture · continuous · trigger</h3><p style="margin:0"><code>capture</code>, <code>start/stop_continuous</code>, <code>wait_for_activity</code></p></div>
+      <div class="card"><h3><span class="tag" style="background:#a78bfa33;color:var(--purple)">analysis</span>understand the signal</h3><p style="margin:0"><code>channel_stats</code>, <code>decode</code>, <code>uart_monitor</code>, <code>read_waveform</code>, <code>get_edges</code>, <code>measure</code></p></div>
+      <div class="card"><h3><span class="tag" style="background:#4f8cff33;color:var(--accent)">files</span>keep the evidence</h3><p style="margin:0"><code>export_capture</code>, <code>recording</code>, <code>load_recording</code></p></div>
+      <div class="card" style="text-align:center"><div class="num">18</div><div class="numlabel">tools · channels 1–16 · times in ms</div></div>
+    </div>
+  </div>
+</section>
+
+<!-- 18 · mcp live -->
+<section class="slide">
+  <div class="kicker">MCP · live test on hardware</div>
+  <h2>"What's on the wire?" — answered by the tools</h2>
+  <div class="row grow">
+    <div class="col" style="flex:1.3;gap:14px">
+<pre><span class="c">capture()</span>
+CH02: 78 edges · min pulse 8.65 µs ·
+      <span class="g">looks like UART ~115200 baud (idle high)</span>
+Idle high: CH01 · Idle low: CH03 … CH16
+
+<span class="c">uart_monitor(channel=2, duration_s=6)</span>
+17:43:17.474  <span class="g">hello world</span>
+17:43:17.974  <span class="g">hello world</span>
+17:43:18.975  <span class="g">hello world</span>   <span class="c">← 18.474 fell into a gap</span>
+17:43:19.475  <span class="g">hello world</span>
+…            <span class="c">8 lines in 6 s</span></pre>
+    </div>
+    <div class="col" style="gap:14px">
+      <div class="callout red" style="font-size:18px"><b>It caught a wiring fault.</b> First run: target on a separate supply, no ground wire.</div>
+      <table style="font-size:16px">
+        <tr><th></th><th>no ground</th><th>ground</th></tr>
+        <tr><td>CH02 edges</td><td class="bad">~5 000</td><td class="hl">78</td></tr>
+        <tr><td>shortest pulse</td><td class="bad">50 ns</td><td class="hl">8.65 µs</td></tr>
+        <tr><td>decode errors</td><td class="bad">461 / 553</td><td class="hl">0 / 13</td></tr>
+      </table>
+      <p style="font-size:17px;margin:0">All 18 tools passed; the test also found two tool bugs (since fixed).</p>
+    </div>
+  </div>
+</section>
+
+<!-- 19 · numbers -->
 <section class="slide">
   <div class="kicker">Results</div>
   <h2>By the numbers</h2>
@@ -383,7 +446,7 @@ print(<span class="g">""</span>.join(a[<span class="g">"text"</span>] <span clas
   <div class="row grow" style="gap:20px;align-items:center">
     <div class="col card"><div class="num">0.65 s</div><div class="numlabel">per 500 ms capture</div></div>
     <div class="col card"><div class="num">3.6 KB</div><div class="numlabel">per recorded capture (vs 20 MB raw)</div></div>
-    <div class="col card"><div class="num">3</div><div class="numlabel">protocol decoders</div></div>
+    <div class="col card"><div class="num">18</div><div class="numlabel">MCP tools for AI assistants</div></div>
   </div>
 </section>
 
@@ -431,7 +494,7 @@ print(<span class="g">""</span>.join(a[<span class="g">"text"</span>] <span clas
       <p class="mono" style="font-size:26px;color:var(--accent)">github.com/MichaelMIL/alientek-dl16</p>
       <div style="margin-top:18px">
         <span class="pill">docs/reverse-engineering.md</span><span class="pill">docs/protocol.md</span>
-        <span class="pill">docs/python-library.md</span><span class="pill">docs/web-app.md</span>
+        <span class="pill">docs/python-library.md</span><span class="pill">docs/web-app.md</span><span class="pill">docs/mcp-server.md</span>
       </div>
       <p style="font-size:14px;color:var(--faint);margin-top:26px">MIT licensed. Not affiliated with ALIENTEK; product photos © ALIENTEK.</p>
     </div>

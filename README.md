@@ -79,7 +79,7 @@ this project's code.
 | [docs/web-app.md](docs/web-app.md) | Web app guide and API |
 | [docs/mcp-server.md](docs/mcp-server.md) | MCP server for AI assistants |
 | [docs/hardware.md](docs/hardware.md) | The analyzer and the D1 mini test rig |
-| [Presentation (PDF)](docs/presentation/alientek-dl16-presentation.pdf) | 20 slides: the project and how we took control of the device |
+| [Presentation (PDF)](docs/presentation/alientek-dl16-presentation.pdf) | 22 slides: the project, how we took control of the device, and the MCP server |
 
 ## How it works, in one picture
 
