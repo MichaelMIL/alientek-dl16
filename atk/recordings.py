@@ -21,11 +21,12 @@ DEFAULT_NAMES = [f"CH{c + 1:02d}" for c in range(NCH)]
 
 
 class Cap:
-    __slots__ = ("id", "t", "signals", "seq", "gap_ms", "session", "rate")
+    __slots__ = ("id", "t", "signals", "seq", "gap_ms", "session", "rate", "enabled")
 
-    def __init__(self, id, t, signals, seq, gap_ms=None, session=None, rate=RATE):
+    def __init__(self, id, t, signals, seq, gap_ms=None, session=None, rate=RATE, enabled=None):
         self.id, self.t, self.signals, self.seq = id, t, signals, seq
         self.gap_ms, self.session, self.rate = gap_ms, session, int(rate)
+        self.enabled = list(range(len(signals))) if enabled is None else [int(c) for c in enabled]
 
     def meta(self) -> dict:
         return {"id": self.id, "t": self.t, "seq": self.seq, "n": self.signals[0].n,
@@ -33,7 +34,7 @@ class Cap:
                 "edges": [s.nedges for s in self.signals],
                 "l0": [s.l0 for s in self.signals],
                 "high": [round(s.high_fraction(), 4) if s.nedges else s.l0 for s in self.signals],
-                "session": self.session}
+                "session": self.session, "enabled": self.enabled}
 
 
 def save_capture(dirpath: str, cap: Cap):
@@ -41,7 +42,8 @@ def save_capture(dirpath: str, cap: Cap):
     np.savez_compressed(os.path.join(dirpath, f"cap_{cap.seq:06d}.npz"),
                         l0=np.array([s.l0 for s in cap.signals], np.uint8),
                         n=np.array([s.n for s in cap.signals], np.int64),
-                        t=np.array([cap.t]), rate=np.array([cap.rate], np.int64), **arrs)
+                        t=np.array([cap.t]), rate=np.array([cap.rate], np.int64),
+                        enabled=np.array(cap.enabled, np.int8), **arrs)
 
 
 def load_capture_file(path: str):
@@ -49,6 +51,12 @@ def load_capture_file(path: str):
     z = np.load(path)
     sigs = [A.Signal(int(z["l0"][c]), z[f"e{c}"], int(z["n"][c])) for c in range(len(z["l0"]))]
     return float(z["t"][0]), sigs
+
+
+def load_capture_enabled(path: str) -> list[int] | None:
+    """Recorded channels (None = all, for files saved before channel selection existed)."""
+    z = np.load(path)
+    return [int(c) for c in z["enabled"]] if "enabled" in z.files else None
 
 
 def load_capture_rate(path: str) -> int:

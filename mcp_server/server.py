@@ -47,8 +47,13 @@ Controls an ALIENTEK ATK DL16 Plus 16-channel USB logic analyzer.
 
 Facts:
 - Channels are numbered 1-16 in every tool (CH01 = header pin 0 … CH16 = pin 15).
-- Acquisition is configurable with configure_acquisition(): sample rate 1–500 MHz (all 16
-  channels), capture length, input threshold. Default 20 MHz × 500 ms, 1.6 V.
+- Acquisition is configurable with configure_acquisition(): sample rate 1 MHz – 1 GHz
+  (1 GHz needs ≤ 8 recorded channels), capture length, input threshold, which channels to
+  record. Default 20 MHz × 500 ms, 1.6 V, all 16 channels.
+- Hardware trigger: set_trigger({"2": "F"}) makes every capture wait for the condition
+  (R rising, F falling, C any edge, 1 high, 0 low; all must hold) and keeps position_percent
+  of the capture before it. clear_trigger() returns to free-running captures.
+- PWM outputs: pwm_start(output 0/1, freq_hz, duty_percent) / pwm_stop(output).
 - Up to 20 MHz data streams in real time; faster rates are buffered on the device (max
   ≈ 218 M samples per channel) so each capture takes longer.
 - Continuous capture at the default settings records ~500 ms out of every ~650 ms.
@@ -394,17 +399,29 @@ async def capture(channels: list[int] | None = None) -> str:
         await post("/api/capture")
     acq = st["settings"]
     wait = 10 + 1.5 * (acq["depth"] / acq["sample_rate"] + acq["depth"] * 2 / 30e6)
-    meta = await wait_new_capture(last, wait)
+    if acq.get("trigger"):
+        wait += acq.get("trigger_timeout", 10)
+    try:
+        meta = await wait_new_capture(last, wait)
+    except ToolError:
+        if acq.get("trigger"):
+            names = {"R": "rising", "F": "falling", "C": "any edge", "1": "high", "0": "low"}
+            desc = " AND ".join(f"CH{int(c) + 1:02d} {names.get(v, v)}" for c, v in acq["trigger"].items())
+            raise ToolError(f"trigger did not fire ({desc}) within {acq.get('trigger_timeout', 10):g} s — "
+                            "check the condition, or clear_trigger()")
+        raise
     return await capture_summary(meta, channels)
 
 
 @mcp.tool()
 async def configure_acquisition(sample_rate_mhz: float | None = None, duration_ms: float | None = None,
-                                threshold_v: float | None = None) -> str:
+                                threshold_v: float | None = None, channels: list[int] | None = None) -> str:
     """Set the acquisition for subsequent captures. sample_rate_mhz: one of 1, 2, 4, 5, 10, 20,
-    25, 40, 50, 100, 200, 250, 500 (all 16 channels at every rate). duration_ms: capture length
+    25, 40, 50, 100, 200, 250, 500, 1000 (1000 needs ≤ 8 channels). duration_ms: capture length
     (depth = rate × duration; max ≈ 218 M samples per channel). threshold_v: input threshold,
-    −5 … +5 V (1.6 V suits 3.3 V logic). Omitted values are kept."""
+    −5 … +5 V (1.6 V suits 3.3 V logic). channels: channels to record (1-16; [] = all) — the
+    device sends only these, so fewer channels = less data; 1000 MHz needs ≤ 8.
+    Omitted values are kept."""
     st = (await status())["settings"]
     rate = int(round(sample_rate_mhz * 1e6)) if sample_rate_mhz is not None else int(st["sample_rate"])
     allowed = (await status()).get("rates") or []
@@ -418,14 +435,70 @@ async def configure_acquisition(sample_rate_mhz: float | None = None, duration_m
     body = {"sample_rate": rate, "depth": depth}
     if threshold_v is not None:
         body["threshold_v"] = threshold_v
+    if channels is not None:
+        body["channels"] = [ch_ok(c) for c in channels]
     await post("/api/settings", body)
     await asyncio.sleep(0.3)
     new = (await status())["settings"]
     if new["sample_rate"] != rate:
         raise ToolError("settings were rejected by the backend — see analyzer_status / the web UI log")
     note = " (buffered on the device — captures take longer)" if rate > 20_000_000 else ""
+    rec = new.get("channels") or []
+    chs = ", ".join(f"CH{c + 1:02d}" for c in rec) if rec else "all 16 channels"
     return (f"Acquisition: {fr(new['sample_rate'])}, {new['depth']:,} samples per channel = "
-            f"{ft(new['depth'] / new['sample_rate'])}, threshold {new['threshold_v']} V{note}")
+            f"{ft(new['depth'] / new['sample_rate'])}, threshold {new['threshold_v']} V, recording {chs}{note}")
+
+
+@mcp.tool()
+async def set_trigger(conditions: dict[str, str], position_percent: float = 10.0,
+                      wait_s: float = 10.0) -> str:
+    """Hardware trigger for all following captures. conditions: {channel (1-16): condition}
+    with R = rising edge, F = falling edge, C = any edge, 1 = high, 0 = low — all must hold
+    at the same time. position_percent: part of the capture recorded before the trigger.
+    wait_s: how long a capture waits for the trigger before giving up."""
+    trig = {}
+    for k, v in conditions.items():
+        v = str(v).upper().strip()
+        if v not in ("R", "F", "C", "1", "0"):
+            raise ToolError(f"condition for channel {k} must be R, F, C, 1 or 0 (got {v!r})")
+        trig[str(ch_ok(int(k)))] = v
+    if not trig:
+        raise ToolError("give at least one condition, or use clear_trigger()")
+    await post("/api/settings", {"trigger": trig, "trigger_position": position_percent / 100,
+                                 "trigger_timeout": wait_s})
+    names = {"R": "rising", "F": "falling", "C": "any edge", "1": "high", "0": "low"}
+    desc = " AND ".join(f"CH{int(c) + 1:02d} {names[v]}" for c, v in trig.items())
+    return f"Trigger set: {desc}; {position_percent:g} % pre-trigger; waits up to {wait_s:g} s per capture."
+
+
+@mcp.tool()
+async def clear_trigger() -> str:
+    """Remove the hardware trigger (captures start immediately again)."""
+    await post("/api/settings", {"trigger": {}})
+    return "Trigger cleared — captures start immediately."
+
+
+@mcp.tool()
+async def pwm_start(output: int, freq_hz: float, duty_percent: float = 50.0) -> str:
+    """Drive a PWM output of the analyzer (output 0 = header pin PWM0, 1 = PWM1; 3.3 V,
+    1 Hz … 20 MHz, resolution 5 ns). Useful as a test signal or clock."""
+    if output not in (0, 1):
+        raise ToolError("output must be 0 or 1")
+    await ensure_ready()
+    await post("/api/pwm", {"channel": output, "freq": freq_hz, "duty": duty_percent})
+    await asyncio.sleep(0.4)
+    p = (await status())["settings"].get("pwm", {}).get(str(output))
+    if not p:
+        raise ToolError("PWM was rejected — check the frequency (1 Hz … 20 MHz) and duty (0 … 100 %)")
+    return f"PWM{output} running: {p['freq']:g} Hz, {p['duty']:g} % duty"
+
+
+@mcp.tool()
+async def pwm_stop(output: int | None = None) -> str:
+    """Stop PWM output 0, 1, or both (omit output)."""
+    for ch in ((0, 1) if output is None else (output,)):
+        await post("/api/pwm", {"channel": ch, "stop": True})
+    return "PWM stopped" + ("" if output is None else f" on PWM{output}")
 
 
 @mcp.tool()

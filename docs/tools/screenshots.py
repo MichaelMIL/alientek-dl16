@@ -45,6 +45,8 @@ SHOTS = [
     ("webapp_settings.png", "", "document.querySelector('#btnSettings').click();", 0.6),
     ("webapp_export_menu.png", "", "document.querySelector('#btnExport').click();", 0.5),
     ("webapp_recordings.png", "", "document.querySelector('#btnRecordings').click();", 1.0),
+    ("webapp_trigger.png", "act", "await fetch('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'},"
+                                  " body: JSON.stringify({trigger: {'1': 'F'}})}); await __sleep(800);", 1.0),
     ("webapp_search.png", "act", "const s=document.querySelector('#search'); s.value='world';"
                                  "s.dispatchEvent(new Event('input'));", 1.0),
 ]

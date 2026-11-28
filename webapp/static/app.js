@@ -178,6 +178,7 @@ function setStatus(st) {
   $("#btnConnect").textContent = s.state === "ready" || s.state === "capturing" ? "Reconnect" : "Connect";
   renderStats(s.stats);
   syncSettingsForm();
+  if (!$("#chanList").contains(document.activeElement)) renderChannels();
 }
 const fmtRate = (hz) => hz >= 1e6 ? `${hz / 1e6} MS/s` : `${hz / 1e3} kS/s`;
 const fmtCount = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(2)} M` : n >= 1e3 ? `${+(n / 1e3).toFixed(1)} k` : `${n}`;
@@ -187,6 +188,13 @@ function renderAcq() {
   $("#acqRate").textContent = fmtRate(st.sample_rate);
   $("#acqDepth").textContent = `${fmtCount(st.depth)} samples`;
   $("#acqDur").textContent = fmtSec(st.depth / st.sample_rate, 0).replace(/\.0+ /, " ");
+  const trig = Object.entries(st.trigger || {});
+  const tb = $("#acqTrig");
+  tb.hidden = !trig.length;
+  tb.textContent = "⚡ " + trig.map(([c, v]) => `${UI.names[+c]}${(TRIG.find((t) => t[0] === v) || [])[1] || v}`).join(" & ");
+  const ch = st.channels || [];
+  $("#acqCh").hidden = !ch.length;
+  $("#acqCh").textContent = `${ch.length} ch`;
 }
 function renderStats(st) {
   if (!st) return;
@@ -210,6 +218,19 @@ function toggleRun() { if (!$("#btnRun").disabled) post(S.status.continuous ? "/
 // ---------------------------------------------------------------------------
 // channels
 // ---------------------------------------------------------------------------
+const TRIG = [["X", "–", "no trigger"], ["R", "↑", "rising edge"], ["F", "↓", "falling edge"],
+  ["C", "↕", "any edge"], ["1", "1", "high level"], ["0", "0", "low level"]];
+function trigSelect(c) {
+  const cur = (S.status.settings?.trigger || {})[String(c)] || "X";
+  const sel = el("select", { class: "trig" + (cur !== "X" ? " on" : ""), title: "hardware trigger condition",
+    onchange: (e) => {
+      const t = { ...(S.status.settings?.trigger || {}) };
+      if (e.target.value === "X") delete t[String(c)]; else t[String(c)] = e.target.value;
+      post("/api/settings", { trigger: t }).catch((err) => toast(err.message, "error"));
+    } }, ...TRIG.map(([v, g, tip]) => el("option", { value: v, title: tip }, g)));
+  sel.value = cur;
+  return sel;
+}
 function renderChannels() {
   const list = $("#chanList");
   list.innerHTML = "";
@@ -222,7 +243,9 @@ function renderChannels() {
         oninput: (e) => { UI.colors[c] = e.target.value; saveUI("colors"); requestDraw(); } }),
       el("input", { class: "name", value: UI.names[c], spellcheck: "false",
         onchange: (e) => { UI.names[c] = e.target.value.trim() || `CH${pad(c + 1)}`; saveUI("names"); requestDraw(); renderDecoders(); } }),
+      trigSelect(c),
       el("span", { class: "act" + (edges ? " hot" : ""), title: "edges in this capture" },
+        S.cap && S.cap.enabled && !S.cap.enabled.includes(c) ? "off" :
         edges == null ? "" : edges ? `${edges > 9999 ? (edges / 1000).toFixed(0) + "k" : edges}↕` : (S.cap.l0[c] ? "hi" : "lo")));
     list.append(row);
   }
@@ -1126,6 +1149,13 @@ function syncSettingsForm() {
     sel.innerHTML = "";
     for (const r of rates) sel.append(el("option", { value: r }, fmtRate(r) + (r > 20e6 ? "  (buffered)" : "")));
   }
+  $("#setTrigPos").value = Math.round((st.trigger_position ?? 0.1) * 100);
+  $("#setTrigWait").value = st.trigger_timeout ?? 10;
+  $("#setRecVisible").checked = (st.channels || []).length > 0;
+  for (const ch of [0, 1]) {
+    const p = (st.pwm || {})[String(ch)];
+    $(`#pwm${ch}State`).textContent = p ? `on · ${p.freq} Hz · ${p.duty} %` : "off";
+  }
   if (st.sample_rate) {
     sel.value = st.sample_rate;
     $("#setDurMs").value = +(st.depth / st.sample_rate * 1000).toPrecision(6);
@@ -1136,12 +1166,20 @@ function pushSettings() {
   const ch = $("#setKeepCh").value.split(/[ ,]+/).map((x) => parseInt(x) - 1).filter((x) => x >= 0 && x < NCH);
   const rate = +$("#setRate").value || 20e6;
   const ms = Math.max(0.01, +$("#setDurMs").value || 500);
+  const rec = $("#setRecVisible").checked ? [...Array(NCH).keys()].filter((c) => !UI.hidden[c]) : [];
   post("/api/settings", { sample_rate: rate, depth: Math.round(rate * ms / 1000), threshold_v: +$("#setThr").value,
+    trigger_position: (+$("#setTrigPos").value || 0) / 100, trigger_timeout: +$("#setTrigWait").value || 10,
+    channels: rec,
     rearm: $("#setRearm").value, keep: $("#setKeep").value, keep_channels: ch,
     stop_on_activity: $("#setStopAct").checked, stop_after: +$("#setStopAfter").value || 0,
     max_captures: clamp(+$("#setMax").value || 200, 5, 5000) }).catch((e) => toast(e.message, "error"));
 }
-for (const id of ["setRate", "setDurMs", "setThr", "setRearm", "setKeep", "setKeepCh", "setStopAct", "setStopAfter", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
+for (const ch of [0, 1]) {
+  $(`#pwm${ch}Start`).onclick = () => post("/api/pwm", { channel: ch, freq: +$(`#pwm${ch}Freq`).value, duty: +$(`#pwm${ch}Duty`).value }).catch((e) => toast(e.message, "error"));
+  $(`#pwm${ch}Stop`).onclick = () => post("/api/pwm", { channel: ch, stop: true }).catch((e) => toast(e.message, "error"));
+}
+$("#trigClear").onclick = () => post("/api/settings", { trigger: {} });
+for (const id of ["setTrigPos", "setTrigWait", "setRecVisible", "setRate", "setDurMs", "setThr", "setRearm", "setKeep", "setKeepCh", "setStopAct", "setStopAfter", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
 $("#acqInfo").onclick = () => $("#btnSettings").click();
 $("#btnSettings").onclick = () => {
   syncSettingsForm();
