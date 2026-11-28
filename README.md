@@ -111,7 +111,12 @@ stream.py, decode.py, capture.py, usb_connect.py, …   earlier experiments
 boot_sequence.md, boot_no_wait.md                      early notes (superseded by docs/)
 ```
 
+## License
+
+[MIT](LICENSE) — covers the code, documentation and the diagrams/screenshots made for this
+project. **Not** covered: the three product photos `docs/images/device_*.png`, which are
+from the ATK-Logic user manual and remain © ALIENTEK.
+
 ## Disclaimer
 
 Independent interoperability project, not affiliated with or endorsed by ALIENTEK.
-Product photos are from the ATK-Logic user manual (© ALIENTEK).
