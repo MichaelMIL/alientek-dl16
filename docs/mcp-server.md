@@ -124,10 +124,79 @@ start of the capture**. `capture_id` defaults to the newest capture.
 
 ---
 
-## Example session
+## Live test on hardware
 
-Real tool output, using the D1 mini `hello world` test signal on CH02
-(see [hardware.md](hardware.md#test-signal-wemos-d1-mini)):
+Tested on 2026-11-28 with the analyzer attached and the D1 mini `hello world` test signal on
+CH02 (see [hardware.md](hardware.md#test-signal-wemos-d1-mini)), driving `atk_mcp.py`
+through an MCP stdio client exactly as an assistant would. All 18 tools ran without errors.
+
+| Tool | Result |
+|------|--------|
+| `connect_analyzer` | ready in 7.1 s — includes the vendor power-up init after a reboot |
+| `capture` | 0.8 s per call; CH02 78 edges, CH01 idle high, CH03–CH16 idle low |
+| `channel_stats` | identified CH02 on its own as *"UART ~115200 baud (idle high)"*, min pulse 8.65 µs |
+| `decode` | `hello world`, 13 bytes, 0 errors |
+| `read_waveform` | message burst rendered against CH01's flat line |
+| `uart_monitor` (6 s) | 8 timestamped `hello world` lines, 500 ms apart — the 4 missing messages fell into gaps between captures (~72 % coverage) |
+| `wait_for_activity` | triggered on the first capture containing a message; times out cleanly on an idle channel |
+| `start_continuous` / `stop_continuous` | `stop_after=3` stopped by itself; ~0.7 s per capture, 0 errors |
+| `recording`, `list_recordings`, `export_capture` | session saved to `recordings/`; `.sr` written |
+
+**`capture()`**
+
+```
+Capture id 1 (#1) at 17:43:16.411 — 500 ms @ 20 MS/s
+Active channels:
+  CH02: 78 edges, high 99.9 % · min pulse 8.65 µs · looks like UART ~115200 baud (idle high) · activity 62.595 ms → 63.714 ms
+Idle high: CH01
+Idle low: CH03, CH04, CH05, CH06, CH07, CH08, CH09, CH10, CH11, CH12, CH13, CH14, CH15, CH16
+```
+
+**`uart_monitor(channel=2, baud=115200, duration_s=6)`**
+
+```
+UART CH02 @ 115200 baud for 6.0 s — 8 captures, 8 lines
+17:43:17.474  hello world
+17:43:17.974  hello world
+17:43:18.975  hello world
+17:43:19.475  hello world
+17:43:19.975  hello world
+17:43:20.976  hello world
+17:43:21.476  hello world
+17:43:22.476  hello world
+```
+
+**`wait_for_activity(channels=[2], timeout_s=5)`**
+
+```
+Triggered.
+Capture id 11 (#11) at 17:43:23.479 — 500 ms @ 20 MS/s
+Active channels:
+  CH02: 78 edges, high 99.9 % · min pulse 8.65 µs · looks like UART ~115200 baud (idle high) · activity 497.570 ms → 498.689 ms
+```
+
+### What the live test caught
+
+* **Missing ground.** On the first run the D1 mini was powered from a separate supply with no
+  ground wire to the analyzer. The tools still worked, and their output showed the fault:
+
+  | | ground missing | ground connected |
+  |---|---|---|
+  | CH02 edges per capture | ~5 000 | 78 |
+  | shortest pulse | 50 ns (1-sample glitches) | 8.65 µs (one UART bit) |
+  | `decode` | 553 bytes, 461 with framing errors, `hello` buried in garbage | `hello world`, 0 errors |
+  | CH01 (D1 RX, nothing driving it) | ~4 400 edges of noise | idle high |
+
+  `decode` now prints a warning when most bytes have framing errors (*"wrong baud rate,
+  polarity, or a noisy line (check the ground connection)"*).
+* **Two tool bugs, fixed:** `uart_monitor` inherited a `stop_after` limit left over from an
+  earlier `start_continuous` call and stopped early; and `uart_monitor`, `wait_for_activity`
+  and `stop_continuous` could return before the backend had applied the stop and restored
+  settings. Both are covered by the live re-test above.
+
+## Example session (recorded data, no hardware)
+
+The same tools on a saved recording (`load_recording("20261126-233904")`):
 
 **`channel_stats(channels=[1, 2, 3])`**
 

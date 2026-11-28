@@ -311,3 +311,4 @@ Server → client events (JSON):
 | Log shows `capture failed: incomplete capture` | usually USB bandwidth — avoid other busy devices on the same USB controller; the next capture is unaffected |
 | Status pill says **server offline** | the server stopped; the page reconnects automatically when it's back |
 | Decoder shows nothing | check the channel assignment and baud rate; zoom in — decoded boxes only get labels when wide enough |
+| Thousands of edges, 50 ns glitches, decoded bytes full of errors | no common ground between the analyzer and the target — connect a `G` pin to the target's ground |

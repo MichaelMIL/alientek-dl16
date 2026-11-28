@@ -22,7 +22,8 @@ logic analyzer, plus a browser-based analyzer app built on it.
 * **Export** — sigrok `.sr` (PulseView), `.vcd` (with real timing across captures), `.csv`.
 * **Headless recorder** — `atk_record.py` for long unattended sessions.
 * **MCP server** — `atk_mcp.py` lets AI assistants capture, measure and decode
-  ("what is CH2 printing?") — captures show up live in the web app.
+  ("what is CH2 printing?") — captures show up live in the web app. All 18 tools tested
+  live on the hardware ([results](docs/mcp-server.md#live-test-on-hardware)).
 * **Protocol documentation** — every command, response and stream field written down.
 
 | Decoded UART in the web app | The same capture in PulseView |
