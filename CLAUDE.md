@@ -32,7 +32,7 @@ Reverse-engineer the USB protocol and write a Python driver that boots and captu
 | `requirements.txt` | Pinned dependencies |
 
 ## Boot Sequence (6 Phases) — from Wireshark analysis
-See `boot_sequence.md` for full detail.
+See `docs/protocol.md` for full detail.
 
 ```
 Phase 1  USB Enumeration       Control EP0    GET_DESCRIPTOR × 7, SET_CONFIGURATION 1
@@ -53,8 +53,9 @@ Phase 6  Capture Params        BULK EP0x02    CMD_PARAM_EF + CMD_PARAM_C9 (fire-
 - All device responses are static/identical across sessions **except** byte[8] of CMD_START (`0xF0` vs `0xE0`)
 - 510-byte command format: `[0x0A] [class] [channel/sub] [0x0B] [00 00 00 00]`
   - class 0x81 = device-level, 0x87 = channel-level
-- 2048-byte command format: **four 512-byte records** (at 0x000/0x200/0x400/0x600), each `[00 00]` + up to 6 payload bytes + zeros. Record 0 = `[0x0A] [type] [params...]`; records 1–3 carry more params/checksum and must NOT be zero-filled (use `_cmd2048()` in atk/protocol.py; exact values there)
-  - type 0x10 = FPGA config, 0x17 = capture parameter, 0x11 = sample rate/depth, 0x12 = trigger (starts 16KB stream), 0x15 = stop, 0x18 = re-arm param
+- 2048-byte command format: `8×00 · 0a · [type, len+1, payload] · 0b · gCRC32 (LE)`, zero-padded to 2048 B and word-interleaved (word 4i+k → offset 0x200·k+2i). gCRC32 = zlib table, init 0, result inverted. Build with `fpga_command()` / decode with `parse_fpga_command()` in atk/protocol.py (docs/protocol.md §3.2)
+  - type 0x10 = FPGA config, 0x11 = params (flags/threshold/rate idx/depth/trigger pos), 0x12 = simple trigger, 0x13 = stage trigger, 0x14 = serial trigger, 0x15 = stop, 0x17 = PWM, 0x18 = re-arm
+  - FPGA commands sent outside the capture sequence (e.g. PWM) need CMD_CFG_1 + 100 ms first, or the device ignores them
 - FPGA registers at `0xF4xxxx` with 0x200-byte spacing
 
 ## Current State (as of 2026-11-28)
