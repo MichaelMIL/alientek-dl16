@@ -33,11 +33,11 @@ DEPTH = 10_000_000             # default samples per channel (500 ms at 20 MS/s)
 FRAME_PAYLOAD = 2032          # sample bytes per data frame
 
 
-def data_frames(depth: int) -> int:
+def data_frames(depth: int, nch: int = NCH) -> int:
     """Data frames the device sends for a capture: one frame per channel in rotation,
     each carrying 2032 sample bytes (16 × ceil(depth/8 / 2032))."""
     sample_bytes = -(-depth // 8)                  # ceil(depth / 8)
-    return NCH * -(-sample_bytes // FRAME_PAYLOAD)  # × ceil(bytes / 2032)
+    return nch * -(-sample_bytes // FRAME_PAYLOAD)  # × ceil(bytes / 2032), per enabled channel
 
 
 DATA_FRAMES = data_frames(DEPTH)   # 9856 for the default depth
@@ -82,9 +82,11 @@ def split_channels(raw: bytes, depth: int = DEPTH) -> list[np.ndarray]:
         if c < NCH:
             parts[c].append(w[i, 6:6 + int(ln[i]) - 2])   # drop `00 0b` trailer
     out = []
+    nbytes = -(-depth // 8)
     for p in parts:
-        a = np.concatenate(p) if p else np.zeros(0, np.uint8)
-        out.append(a[:-(-depth // 8)])
+        # channels that were disabled (not sent by the device) come back as all-low
+        a = np.concatenate(p) if p else np.zeros(nbytes, np.uint8)
+        out.append(a[:nbytes])
     return out
 
 
@@ -94,6 +96,7 @@ class Capture:
     t_start: float                      # host wall-clock when 0x12 was sent
     rate: int = SAMPLE_RATE
     depth: int = DEPTH                  # samples per channel requested
+    channels: tuple = tuple(range(NCH))  # enabled (recorded) channels, 0-based
     _ch: list | None = field(default=None, repr=False)
 
     @property
@@ -286,13 +289,25 @@ class ATK:
     def capture(self, timeout: float | None = None, rearm: str | None = None,
                 cfg1: bool | None = None, drain_ms: int | None = None,
                 depth: int | None = None, sample_rate: int | None = None,
-                threshold_v: float | None = None) -> Capture:
+                threshold_v: float | None = None, trigger: dict[int, str] | None = None,
+                trigger_position: float = 0.01, trigger_timeout: float = 30.0,
+                buffer: bool | None = None, channels=None) -> Capture:
         """One full capture (`depth` samples/channel at SAMPLE_RATE), then return to idle.
         depth: samples per channel (default self.depth = 10 M); rounded up to a multiple of 8.
-        sample_rate: Hz, one of atk.protocol.SAMPLE_RATES (1 MHz … 500 MHz; default 20 MHz).
+        sample_rate: Hz, one of atk.protocol.SAMPLE_RATES (1 MHz … 1 GHz; default 20 MHz;
+               1 GHz needs ≤ 8 channels).
                Up to 20 MHz the data streams in real time; above, the device buffers it in
                its 3.5 Gbit memory (max ≈ 218 M samples per channel) and transfers after.
         threshold_v: input threshold in volts (−5 … +5, default 1.6).
+        trigger: hardware trigger, {channel (0-based): 'R' rising | 'F' falling | 'C' any edge |
+               '1' high | '0' low}; all conditions must hold at once. None = start immediately.
+        trigger_position: fraction of the capture recorded before the trigger (0 … 1).
+        trigger_timeout: extra seconds to wait for the trigger condition.
+        channels: channels to record (0-based, default all 16). The device only sends enabled
+               channels, so fewer channels = less data per capture; disabled channels read low.
+        buffer: device buffer mode (flag 0x80). Default: on when a trigger with a pre-trigger
+               part is set — without it the device starts recording at the trigger instead.
+               Pre-trigger alignment is ±1 frame (16 256 samples).
         rearm: "fast" = STOP only (≈0.65 s/capture), "full" = ATK's second-session
                sequence (≈3.5 s/capture, closest to the vendor app)."""
         # the device pads the last byte of each channel with 0x55/0xAA bits, so keep the
@@ -302,9 +317,15 @@ class ATK:
         thr = self.threshold_v if threshold_v is None else threshold_v
         if rate > P.STREAM_MAX_RATE and depth * NCH > 3_500_000_000:
             raise ATKError("depth exceeds the device buffer (≈218 M samples/channel above 20 MHz)")
-        expected = data_frames(depth)
+        enabled = tuple(sorted(set(range(NCH)) if channels is None else {int(c) for c in channels}))
+        if not enabled or not all(0 <= c < NCH for c in enabled):
+            raise ATKError("channels must be a non-empty set of 0 … 15")
+        if len(enabled) > P.MAX_CHANNELS.get(rate, NCH):
+            raise ATKError(f"{rate / 1e6:g} MHz supports at most {P.MAX_CHANNELS[rate]} channels "
+                           f"({len(enabled)} enabled)")
+        expected = data_frames(depth, len(enabled))
         if timeout is None:   # acquisition time + USB transfer (~30 MB/s, ~2 bytes per sample)
-            timeout = 3.0 + 1.5 * (depth / rate + depth * 2 / 30e6)
+            timeout = 3.0 + 1.5 * (depth / rate + depth * 2 / 30e6) + (trigger_timeout if trigger else 0)
         rearm = rearm or self.rearm
         cfg1 = self.cfg1 if cfg1 is None else cfg1
         dm = drain_ms or self.drain_ms
@@ -313,9 +334,16 @@ class ATK:
         if cfg1:
             self._write(P.CMD_CFG_1, "CFG_1")
             self._drain(512, dm, quiet=1)
-        default = depth == DEPTH and rate == SAMPLE_RATE and thr == P.DEFAULT_THRESHOLD_V
+        if not 0 <= trigger_position <= 1:
+            raise ATKError("trigger_position must be between 0 and 1")
+        if buffer is None:
+            buffer = bool(trigger) and trigger_position > 0
+        default = (depth == DEPTH and rate == SAMPLE_RATE and thr == P.DEFAULT_THRESHOLD_V
+                   and trigger_position == 0.01 and not buffer)
         self._write(P.CMD_SAMPLE_RATE if default else
-                    P.capture_params_command(depth, sample_rate=rate, threshold_v=thr), "SAMPLE_RATE")
+                    P.capture_params_command(depth, trigger_fraction=trigger_position,
+                                             sample_rate=rate, threshold_v=thr, buffer=buffer),
+                    "SAMPLE_RATE")
 
         chunks: list[bytes] = []
         st = {"data": 0, "done": False, "pending": 0, "resubmit": True, "err": 0}
@@ -352,7 +380,9 @@ class ATK:
 
         self.state = "capturing"
         t0 = time.time()
-        self._write(P.CMD_TRIGGER_CFG, "TRIGGER_CFG")
+        all_on = len(enabled) == NCH
+        self._write(P.simple_trigger_command(trigger, enabled=set(enabled)) if (trigger or not all_on)
+                    else P.CMD_TRIGGER_CFG, "TRIGGER_CFG")
         end = time.monotonic() + timeout
         while not st["done"] and time.monotonic() < end:
             self.ctx.handleEventsTimeout(tv=0.02)
@@ -379,7 +409,7 @@ class ATK:
 
         if st["data"] < expected:
             raise ATKError(f"incomplete capture: {st['data']}/{expected} data frames")
-        return Capture(raw=raw, t_start=t0, rate=rate, depth=depth)
+        return Capture(raw=raw, t_start=t0, rate=rate, depth=depth, channels=enabled)
 
 
 def run_atk_init(timeout=30):

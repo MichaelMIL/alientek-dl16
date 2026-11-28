@@ -136,10 +136,12 @@ DEFAULT_THRESHOLD_V = 1.6
 
 # Sample-rate index (byte 2 of command 0x11) → samples per second. Each rate verified on
 # hardware with all 16 channels against a 115 200-baud UART signal (bit width in samples).
-# Indices 14 and 15 are accepted by the device but unverified / lose frames on 16 channels.
+# Index 14 (1 GHz) needs ≤ 8 enabled channels; 0 and 15 fall back to 500 MHz.
 SAMPLE_RATES = {1: 1_000_000, 2: 2_000_000, 3: 4_000_000, 4: 5_000_000, 5: 10_000_000,
                 6: 20_000_000, 7: 25_000_000, 8: 40_000_000, 9: 50_000_000,
-                10: 100_000_000, 11: 200_000_000, 12: 250_000_000, 13: 500_000_000}
+                10: 100_000_000, 11: 200_000_000, 12: 250_000_000, 13: 500_000_000,
+                14: 1_000_000_000}
+MAX_CHANNELS = {1_000_000_000: 8}   # rate → most channels that can be enabled
 RATE_INDEX = {hz: i for i, hz in SAMPLE_RATES.items()}
 STREAM_MAX_RATE = 20_000_000      # above this the device buffers in its 3.5 Gbit memory
 
@@ -168,6 +170,31 @@ def capture_params_command(depth: int = DEFAULT_DEPTH, trigger_fraction: float =
     payload = bytes([flags, thr, RATE_INDEX[sample_rate]]) + int(depth).to_bytes(5, "little") \
         + trig.to_bytes(5, "little")
     return fpga_command(0x11, payload)
+
+
+# Simple trigger (command 0x12, USBControl::SimpleTrigger), as built by
+# SessionController::start(): one nibble per channel, two channels per byte (even channel
+# in the high nibble), then two collect-type flags. Nibble = 0x8 if the channel is enabled
+# + condition code.
+TRIGGER_CODES = {"X": 7, "R": 1, "F": 2, "C": 3, "1": 4, "0": 0}
+TRIGGER_NAMES = {"X": "don't care", "R": "rising edge", "F": "falling edge", "C": "any edge",
+                 "1": "high", "0": "low"}
+
+
+def simple_trigger_command(conditions: dict[int, str] | None = None,
+                           enabled: set[int] | None = None, nch: int = 16) -> bytes:
+    """conditions: {channel (0-based): 'R' | 'F' | 'C' | '1' | '0' | 'X'}; channels not listed
+    are don't-care. enabled: channels marked enabled (default all) — the vendor app sets the
+    0x8 bit for every channel shown in its channel list."""
+    conditions = {int(k): v.upper() for k, v in (conditions or {}).items()}
+    enabled = set(range(nch)) if enabled is None else set(enabled)
+    for c, v in conditions.items():
+        if v not in TRIGGER_CODES or not 0 <= c < nch:
+            raise ValueError(f"bad trigger condition {c}: {v!r}")
+    nib = [(0x8 if c in enabled else 0) | (TRIGGER_CODES[conditions.get(c, "X")] if c in enabled else 0)
+           for c in range(nch)]
+    payload = bytes((nib[2 * k] << 4) | nib[2 * k + 1] for k in range(nch // 2)) + bytes([0, 0])
+    return fpga_command(0x12, payload)
 
 
 # Phase 5 — FPGA config
