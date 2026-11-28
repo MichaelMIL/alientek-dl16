@@ -395,6 +395,8 @@ class Server:
         r.add_get(r"/api/captures/{id:\d+}/wave", self.h_wave)
         r.add_get(r"/api/captures/{id:\d+}/measure", self.h_measure)
         r.add_post(r"/api/captures/{id:\d+}/decode", self.h_decode)
+        r.add_get(r"/api/captures/{id:\d+}/stats", self.h_stats)
+        r.add_get(r"/api/captures/{id:\d+}/edges", self.h_edges)
         r.add_post("/api/export", self.h_export)
         r.add_get("/api/recordings", self.h_recordings)
         r.add_post("/api/recordings/load", self.h_rec_load)
@@ -467,6 +469,23 @@ class Server:
         cap = self.store.get(int(req.match_info["id"]))
         ch, t = int(req.query["ch"]), int(float(req.query["t"]))
         return web.json_response(cap.signals[ch].measure(t))
+
+    async def h_stats(self, req):
+        cap = self.store.get(int(req.match_info["id"]))
+        chans = [int(x) for x in req.query.get("ch", ",".join(map(str, range(D.NCH)))).split(",") if x != ""]
+        def work():
+            return {"id": cap.id, "seq": cap.seq, "t": cap.t, "rate": RATE, "samples": cap.signals[0].n,
+                    "channels": {c: cap.signals[c].stats(RATE) for c in chans}}
+        return web.json_response(await self.run_blocking(work))
+
+    async def h_edges(self, req):
+        cap = self.store.get(int(req.match_info["id"]))
+        q = req.query
+        s = cap.signals[int(q["ch"])]
+        start = int(float(q.get("start", 0)))
+        end = int(float(q.get("end", s.n)))
+        limit = max(1, min(100_000, int(q.get("limit", 2000))))
+        return web.json_response({"id": cap.id, "rate": RATE, **s.edges_between(start, end, limit)})
 
     async def h_decode(self, req):
         cap = self.store.get(int(req.match_info["id"]))

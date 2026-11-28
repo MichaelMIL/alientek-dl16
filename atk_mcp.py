@@ -1,0 +1,715 @@
+"""
+atk_mcp.py — MCP server for controlling the ATK DL16 Plus logic analyzer.
+
+Lets an AI assistant (Claude Code, Claude Desktop, any MCP client) capture signals,
+measure them, decode UART / SPI / I²C, watch a serial line, wait for activity, export
+files and manage recordings.
+
+It drives the analyzer through the web app's backend (atk_server.py) over HTTP, so
+everything it captures also shows up live in the browser UI. If the backend isn't
+running, it is started automatically (and stopped again when the MCP session ends).
+
+Run (stdio transport):
+    myenv/bin/python3 atk_mcp.py
+
+Register with Claude Code (from the repo root):
+    claude mcp add atk-logic -- "$PWD/myenv/bin/python3" "$PWD/atk_mcp.py"
+or use the project's .mcp.json.
+
+Environment:
+    ATK_URL           backend URL               (default http://127.0.0.1:8080)
+    ATK_AUTOSTART     "0" = never start backend (default 1)
+    ATK_KEEP_SERVER   "1" = leave an auto-started backend running on exit
+"""
+from __future__ import annotations
+
+import asyncio, atexit, json, os, subprocess, sys, time
+from datetime import datetime
+from typing import Literal
+
+import aiohttp
+from contextlib import asynccontextmanager
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+URL = os.environ.get("ATK_URL", "http://127.0.0.1:8080").rstrip("/")
+AUTOSTART = os.environ.get("ATK_AUTOSTART", "1") != "0"
+KEEP_SERVER = os.environ.get("ATK_KEEP_SERVER", "0") == "1"
+NCH = 16
+STD_BAUDS = [300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 28800, 38400, 57600, 74880,
+             115200, 230400, 250000, 460800, 500000, 921600, 1000000, 2000000]
+
+INSTRUCTIONS = """\
+Controls an ALIENTEK ATK DL16 Plus 16-channel USB logic analyzer.
+
+Facts:
+- Channels are numbered 1-16 in every tool (CH01 = header pin 0 … CH16 = pin 15).
+- Sample rate is fixed at 20 MS/s; one capture = 10 M samples = 500 ms on all 16 channels.
+- Continuous capture records ~500 ms out of every ~650 ms (gaps between captures).
+- Captures are shared with the web UI (same server); capture_id defaults to the newest.
+
+Typical flow: capture() → look at the activity summary → channel_stats() / read_waveform()
+for details → decode() for protocols, or uart_monitor() to read a serial line over time.
+wait_for_activity() acts as a software trigger. Times in arguments are milliseconds from
+the start of the capture."""
+
+_session: aiohttp.ClientSession | None = None
+_server_proc: subprocess.Popen | None = None
+
+
+@asynccontextmanager
+async def lifespan(_server):
+    try:
+        yield None
+    finally:
+        if _session is not None and not _session.closed:
+            await _session.close()
+
+
+mcp = MCPServer(name="atk-logic", title="ATK DL16 logic analyzer", instructions=INSTRUCTIONS,
+                version="1.0.0", lifespan=lifespan)
+
+
+def log(msg: str):
+    print(f"[atk-mcp] {msg}", file=sys.stderr, flush=True)   # stdout is the MCP channel
+
+
+# ---------------------------------------------------------------------------
+# backend connection
+# ---------------------------------------------------------------------------
+
+def _stop_server():
+    if _server_proc and _server_proc.poll() is None and not KEEP_SERVER:
+        log("stopping auto-started atk_server.py")
+        _server_proc.terminate()
+        try:
+            _server_proc.wait(5)
+        except subprocess.TimeoutExpired:
+            _server_proc.kill()
+
+
+atexit.register(_stop_server)
+
+
+async def _sess() -> aiohttp.ClientSession:
+    global _session
+    if _session is None or _session.closed:
+        _session = aiohttp.ClientSession(base_url=URL, timeout=aiohttp.ClientTimeout(total=120))
+    return _session
+
+
+async def _alive(s: aiohttp.ClientSession) -> bool:
+    try:
+        async with s.get("/api/status", timeout=aiohttp.ClientTimeout(total=2)) as r:
+            return r.status == 200
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+        return False
+
+
+async def api() -> aiohttp.ClientSession:
+    """HTTP session to the backend; starts atk_server.py if it isn't running."""
+    global _server_proc
+    s = await _sess()
+    if await _alive(s):
+        return s
+    if not AUTOSTART:
+        raise ToolError(f"ATK backend not reachable at {URL} (start it: python3 atk_server.py)")
+    if _server_proc is None or _server_proc.poll() is not None:
+        port = URL.rsplit(":", 1)[-1].split("/")[0]
+        logf = open(os.path.join(HERE, "atk_server.log"), "a")
+        log(f"starting atk_server.py on port {port}")
+        _server_proc = subprocess.Popen([sys.executable, os.path.join(HERE, "atk_server.py"), "--port", port],
+                                        cwd=HERE, stdout=logf, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL)
+    for _ in range(100):
+        await asyncio.sleep(0.2)
+        if await _alive(s):
+            return s
+        if _server_proc.poll() is not None:
+            break
+    raise ToolError("could not start atk_server.py — see atk_server.log")
+
+
+async def request(method: str, path: str, *, params: dict | None = None, body: dict | None = None,
+                  raw: bool = False):
+    s = await api()
+    q = {k: str(v) for k, v in (params or {}).items()} or None
+    try:
+        async with s.request(method, path, params=q, json=body) as r:
+            data = await r.read()
+            status_code = r.status
+    except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+        raise ToolError(f"backend request {path} failed: {e}") from e
+    if status_code >= 400:
+        raise ToolError(f"{path}: {status_code} {data.decode(errors='replace')}")
+    return data if raw else (json.loads(data) if data else {})
+
+
+async def get(path: str, **params):
+    return await request("GET", path, params=params)
+
+
+async def post(path: str, body: dict | None = None):
+    return await request("POST", path, body=body or {})
+
+
+async def post_raw(path: str, body: dict) -> bytes:
+    return await request("POST", path, body=body, raw=True)
+
+
+async def status() -> dict:
+    return await get("/api/status")
+
+
+async def ensure_ready(timeout: float = 60) -> dict:
+    """Wait until the analyzer is booted; trigger a connect if needed."""
+    st = await status()
+    if st["state"] in ("disconnected", "error"):
+        await post("/api/connect")
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        st = await status()
+        if st["state"] in ("ready", "capturing"):
+            return st
+        if st["state"] == "error":
+            raise ToolError(f"analyzer error: {st.get('message')}")
+        await asyncio.sleep(0.3)
+    raise ToolError(f"analyzer not ready after {timeout:.0f} s (state {st['state']})")
+
+
+async def captures() -> list[dict]:
+    return await get("/api/captures")
+
+
+async def resolve_capture(capture_id: int | None) -> dict:
+    caps = await captures()
+    if not caps:
+        raise ToolError("no captures in memory yet — call capture() first")
+    if capture_id is None:
+        return caps[-1]
+    for c in caps:
+        if c["id"] == capture_id:
+            return c
+    raise ToolError(f"capture {capture_id} is not in memory (have ids {caps[0]['id']}…{caps[-1]['id']})")
+
+
+async def wait_new_capture(after_id: int, timeout: float) -> dict:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        caps = await captures()
+        new = [c for c in caps if c["id"] > after_id]
+        if new:
+            return new[0]
+        st = await status()
+        if st["state"] == "error":
+            raise ToolError(f"analyzer error: {st.get('message')}")
+        await asyncio.sleep(0.15)
+    raise ToolError(f"no capture arrived within {timeout:.0f} s")
+
+
+# ---------------------------------------------------------------------------
+# formatting helpers
+# ---------------------------------------------------------------------------
+
+def ch_ok(ch: int) -> int:
+    if not 1 <= int(ch) <= NCH:
+        raise ToolError(f"channel must be 1..{NCH}, got {ch}")
+    return int(ch) - 1
+
+
+def chans_or_all(channels: list[int] | None) -> list[int]:
+    return [ch_ok(c) for c in channels] if channels else list(range(NCH))
+
+
+def ft(s: float) -> str:
+    a = abs(s)
+    if a < 1e-6:
+        return f"{s * 1e9:.0f} ns"
+    if a < 1e-3:
+        return f"{s * 1e6:.2f} µs"
+    if a < 1:
+        return f"{s * 1e3:.3f} ms"
+    return f"{s:.3f} s"
+
+
+def ff(hz: float) -> str:
+    return f"{hz / 1e6:.4g} MHz" if hz >= 1e6 else f"{hz / 1e3:.4g} kHz" if hz >= 1e3 else f"{hz:.4g} Hz"
+
+
+def wall(t: float) -> str:
+    return datetime.fromtimestamp(t).strftime("%H:%M:%S.%f")[:-3]
+
+
+def baud_guess(min_pulse_s: float) -> int | None:
+    if not min_pulse_s:
+        return None
+    b = 1 / min_pulse_s
+    best = min(STD_BAUDS, key=lambda x: abs(x - b) / x)
+    return best if abs(best - b) / best < 0.06 else None
+
+
+def describe_channel(c: int, s: dict) -> str:
+    name = f"CH{c + 1:02d}"
+    if not s["edges"]:
+        return f"{name}: idle {'HIGH' if s['initial_level'] else 'LOW'}"
+    parts = [f"{name}: {s['edges']} edges, high {s['high_fraction'] * 100:.1f} %"]
+    if s.get("periodic"):
+        parts.append(f"periodic {ff(s['frequency_hz'])}" + (f", duty {s['duty_cycle'] * 100:.1f} %" if "duty_cycle" in s else ""))
+    if "min_pulse_s" in s:
+        parts.append(f"min pulse {ft(s['min_pulse_s'])}")
+        b = baud_guess(s["min_pulse_s"])
+        if b and not s.get("periodic"):
+            parts.append(f"looks like UART ~{b} baud (idle {'high' if s['initial_level'] else 'low'})")
+    parts.append(f"activity {ft(s['first_edge_s'])} → {ft(s['last_edge_s'])}")
+    return " · ".join(parts)
+
+
+async def capture_summary(meta: dict, channels: list[int] | None = None) -> str:
+    st = await get(f"/api/captures/{meta['id']}/stats")
+    chs = {int(k): v for k, v in st["channels"].items()}
+    want = chans_or_all(channels)
+    active = [c for c in want if chs[c]["edges"]]
+    idle_hi = [c for c in want if not chs[c]["edges"] and chs[c]["initial_level"]]
+    idle_lo = [c for c in want if not chs[c]["edges"] and not chs[c]["initial_level"]]
+    lines = [f"Capture id {meta['id']} (#{meta['seq']}) at {wall(meta['t'])} — {meta['dur'] * 1e3:.0f} ms @ 20 MS/s"
+             + (f", {meta['gap_ms']:.0f} ms after the previous capture" if meta.get("gap_ms") else "")]
+    if active:
+        lines.append("Active channels:")
+        lines += ["  " + describe_channel(c, chs[c]) for c in active]
+    else:
+        lines.append("No activity on the requested channels.")
+    rng = lambda cs: ", ".join(f"CH{c + 1:02d}" for c in cs)
+    if idle_hi:
+        lines.append(f"Idle high: {rng(idle_hi)}")
+    if idle_lo:
+        lines.append(f"Idle low: {rng(idle_lo)}")
+    return "\n".join(lines)
+
+
+def decoder_config(protocol, rx, tx, baud, data_bits, parity, stop_bits, invert, clk, mosi, miso,
+                   cs, cpol, cpha, bits, scl, sda, fmt) -> dict:
+    opt = lambda v: "" if v is None else ch_ok(v)
+    if protocol == "uart":
+        if rx is None and tx is None:
+            raise ToolError("uart needs rx and/or tx channel")
+        return {"type": "uart", "name": "UART", "ch": {"rx": opt(rx), "tx": opt(tx)}, "baud": baud,
+                "data_bits": data_bits, "parity": parity, "stop_bits": stop_bits, "invert": invert,
+                "fmt": fmt or "ascii"}
+    if protocol == "spi":
+        if clk is None:
+            raise ToolError("spi needs clk")
+        return {"type": "spi", "name": "SPI", "ch": {"clk": opt(clk), "mosi": opt(mosi), "miso": opt(miso),
+                "cs": opt(cs)}, "cpol": cpol, "cpha": cpha, "bits": bits, "fmt": fmt or "hex"}
+    if protocol == "i2c":
+        if scl is None or sda is None:
+            raise ToolError("i2c needs scl and sda")
+        return {"type": "i2c", "name": "I2C", "ch": {"scl": ch_ok(scl), "sda": ch_ok(sda)}, "fmt": fmt or "hex"}
+    raise ToolError(f"unknown protocol {protocol}")
+
+
+def uart_text(ann: list[dict]) -> dict[str, str]:
+    rows: dict[str, str] = {}
+    for a in ann:
+        v = a.get("val")
+        t = a["text"]
+        rows[a["row"]] = rows.get(a["row"], "") + (
+            "\n" if v == 10 else "" if v == 13 else t if len(t) == 1 else f"<{t}>")
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# tools — device
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def analyzer_status() -> str:
+    """Analyzer connection state, firmware, acquisition settings, run statistics and the
+    number of captures in memory. Also returns the web UI address."""
+    st = await status()
+    caps = await captures()
+    idt = st.get("identity") or {}
+    s = st.get("stats") or {}
+    lines = [f"State: {st['state']}" + (f" ({st['message']})" if st.get("message") else ""),
+             f"Device: ATK DL16 Plus" + (f", revision {idt.get('revision')}, firmware {idt.get('fw_major')}.{idt.get('fw_minor')}" if idt else ""),
+             "Acquisition: 16 channels, 20 MS/s, 10 M samples = 500 ms per capture (fixed)",
+             f"Continuous run: {'ON' if st['continuous'] else 'off'} · recording to disk: {st['recording'] or 'off'}",
+             f"Captures in memory: {len(caps)}" + (f" (ids {caps[0]['id']}…{caps[-1]['id']})" if caps else ""),
+             f"Stats: {s.get('captures', 0)} captures, {s.get('skipped', 0)} skipped, {s.get('errors', 0)} errors"
+             + (f", cycle {s['cycle_s']:.2f} s, coverage {s['coverage'] * 100:.0f} %" if s.get("cycle_s") else ""),
+             f"Settings: {st['settings']}",
+             f"Web UI: {URL}"]
+    return "\n".join(lines)
+
+
+@mcp.tool()
+async def connect_analyzer(allow_vendor_init: bool = True) -> str:
+    """(Re)connect and boot the analyzer. After a power cycle the vendor app ATK-Logic is
+    launched for a few seconds to initialise the FPGA (allow_vendor_init=False forbids that)."""
+    await post("/api/connect", {"allow_atk": allow_vendor_init})
+    await asyncio.sleep(0.5)
+    st = await ensure_ready(90)
+    idt = st.get("identity") or {}
+    return f"Analyzer ready — revision {idt.get('revision')}, firmware {idt.get('fw_major')}.{idt.get('fw_minor')}"
+
+
+@mcp.tool()
+async def capture(channels: list[int] | None = None) -> str:
+    """Take one 500 ms capture of all 16 channels and summarise the activity: per active
+    channel the edge count, duty, frequency (if periodic), shortest pulse and a UART baud
+    guess. `channels` (1-16) limits the summary, not the capture."""
+    st = await ensure_ready()
+    caps = await captures()
+    last = caps[-1]["id"] if caps else 0
+    if not st["continuous"]:
+        await post("/api/capture")
+    meta = await wait_new_capture(last, 20)
+    return await capture_summary(meta, channels)
+
+
+@mcp.tool()
+async def start_continuous(keep: Literal["all", "activity"] = "all", trigger_channels: list[int] | None = None,
+                           stop_after: int = 0, stop_on_activity: bool = False) -> str:
+    """Start back-to-back captures (≈1.5 per second). keep="activity" discards captures without
+    edges on trigger_channels (all channels if empty). stop_after>0 stops automatically;
+    stop_on_activity stops at the first capture with activity. Captures appear in the web UI."""
+    await ensure_ready()
+    await post("/api/settings", {"keep": keep, "keep_channels": chans_or_all(trigger_channels) if trigger_channels else [],
+                                 "stop_after": stop_after, "stop_on_activity": stop_on_activity})
+    await post("/api/start")
+    return f"Continuous capture started (keep={keep}, stop_after={stop_after or 'never'}, stop_on_activity={stop_on_activity})."
+
+
+@mcp.tool()
+async def stop_continuous() -> str:
+    """Stop a continuous run."""
+    await post("/api/stop")
+    await asyncio.sleep(0.8)
+    st = await status()
+    return f"Stopped. {st['stats'].get('captures', 0)} captures taken in total; {len(await captures())} in memory."
+
+
+@mcp.tool()
+async def wait_for_activity(channels: list[int] | None = None, timeout_s: float = 30) -> str:
+    """Software trigger: capture continuously until a capture shows edges on `channels`
+    (any channel if empty), then stop and summarise that capture. Use it to catch an event
+    you are about to cause (button press, boot message …)."""
+    await ensure_ready()
+    old = (await status())["settings"]
+    want = chans_or_all(channels)
+    caps = await captures()
+    last = caps[-1]["id"] if caps else 0
+    await post("/api/settings", {"keep": "activity", "keep_channels": want if channels else [],
+                                 "stop_after": 0, "stop_on_activity": True})
+    await post("/api/start")
+    try:
+        meta = await wait_new_capture(last, timeout_s)
+    except ToolError:
+        await post("/api/stop")
+        return f"No activity on {', '.join(f'CH{c + 1:02d}' for c in want) if channels else 'any channel'} within {timeout_s:.0f} s."
+    finally:
+        await post("/api/settings", {k: old[k] for k in ("keep", "keep_channels", "stop_after", "stop_on_activity")})
+    await post("/api/stop")
+    return "Triggered.\n" + await capture_summary(meta, channels)
+
+
+# ---------------------------------------------------------------------------
+# tools — analysis
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def list_captures(limit: int = 20) -> str:
+    """List the most recent captures in memory with their time, gap and active channels."""
+    caps = (await captures())[-limit:]
+    if not caps:
+        return "No captures in memory."
+    out = []
+    for c in caps:
+        act = [f"CH{i + 1:02d}({e})" for i, e in enumerate(c["edges"]) if e]
+        out.append(f"id {c['id']:>4}  #{c['seq']:<5} {wall(c['t'])}  "
+                   + (f"gap {c['gap_ms']:>4.0f} ms  " if c.get("gap_ms") is not None else "             ")
+                   + (" ".join(act) if act else "no activity"))
+    return "\n".join(out)
+
+
+@mcp.tool()
+async def channel_stats(capture_id: int | None = None, channels: list[int] | None = None) -> str:
+    """Detailed statistics per channel for a capture: edges, initial/final level, high
+    fraction, first/last edge, min/max pulse, median high/low time, period, frequency,
+    duty cycle and whether the signal is periodic."""
+    meta = await resolve_capture(capture_id)
+    want = chans_or_all(channels)
+    st = await get(f"/api/captures/{meta['id']}/stats", ch=",".join(map(str, want)))
+    lines = [f"Capture id {meta['id']} at {wall(meta['t'])}"]
+    for k, s in st["channels"].items():
+        c = int(k)
+        lines.append(describe_channel(c, s))
+        if s["edges"]:
+            detail = {key: (ft(v) if key.endswith("_s") else round(v, 4) if isinstance(v, float) else v)
+                      for key, v in s.items() if key not in ("edges",)}
+            lines.append(f"    {detail}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+async def decode(protocol: Literal["uart", "spi", "i2c"], capture_id: int | None = None,
+                 rx: int | None = None, tx: int | None = None, baud: int = 115200, data_bits: int = 8,
+                 parity: Literal["none", "even", "odd"] = "none", stop_bits: float = 1, invert: bool = False,
+                 clk: int | None = None, mosi: int | None = None, miso: int | None = None, cs: int | None = None,
+                 cpol: int = 0, cpha: int = 0, bits: int = 8,
+                 scl: int | None = None, sda: int | None = None,
+                 fmt: Literal["ascii", "hex", "dec", "bin"] | None = None, detail: bool = False,
+                 all_captures: bool = False) -> str:
+    """Decode a protocol. UART: rx and/or tx channel, baud, data_bits, parity, stop_bits,
+    invert (idle-low). SPI: clk, mosi, miso, cs (optional), cpol, cpha, bits. I2C: scl, sda.
+    Channels are 1-16. Returns decoded text (UART) or transactions; detail=True lists every
+    item with its time. all_captures=True decodes every capture in memory in order."""
+    dec = decoder_config(protocol, rx, tx, baud, data_bits, parity, stop_bits, invert, clk, mosi, miso,
+                         cs, cpol, cpha, bits, scl, sda, fmt)
+    metas = await captures() if all_captures else [await resolve_capture(capture_id)]
+    out = []
+    for meta in metas:
+        r = await post(f"/api/captures/{meta['id']}/decode", {"decoders": [dec]})
+        ann = r["ann"]
+        head = f"── capture id {meta['id']} at {wall(meta['t'])}: {len(ann)} items"
+        if not ann:
+            out.append(head + " (nothing decoded — check channels / baud / polarity)")
+            continue
+        errs = sum(1 for a in ann if a["kind"] == "err")
+        out.append(head + (f", {errs} errors" if errs else ""))
+        if detail:
+            for a in ann[:1000]:
+                v = a.get("val")
+                out.append(f"  {a['s'] / 20e6 * 1e3:10.4f} ms  {a['row']:<10} {a['text']:<8}"
+                           + (f" 0x{v:02X}" if v is not None else "") + (f"  ({a['err']})" if a.get("err") else ""))
+            if len(ann) > 1000:
+                out.append(f"  … {len(ann) - 1000} more")
+        elif protocol == "uart" and (fmt or "ascii") == "ascii":
+            for row, text in uart_text(ann).items():
+                out.append(f"  {row} (first byte at {ann[0]['s'] / 20e6 * 1e3:.3f} ms):")
+                out += ["    " + l for l in text.rstrip("\n").split("\n")]
+        else:
+            byrow: dict[str, list[str]] = {}
+            for a in ann:
+                byrow.setdefault(a["row"], []).append(a["text"])
+            for row, items in byrow.items():
+                txt = " ".join(items)
+                out.append(f"  {row}: {txt[:4000]}" + (" …" if len(txt) > 4000 else ""))
+    return "\n".join(out)
+
+
+@mcp.tool()
+async def uart_monitor(channel: int, baud: int = 115200, duration_s: float = 5, invert: bool = False,
+                       data_bits: int = 8, parity: Literal["none", "even", "odd"] = "none") -> str:
+    """Watch a UART line over time: captures continuously for duration_s (max 120) and
+    returns the decoded lines with wall-clock timestamps, like a serial monitor. Note that
+    ~25 % of the time falls into gaps between captures, so some lines may be missing."""
+    await ensure_ready()
+    duration_s = max(0.5, min(120.0, duration_s))
+    dec = decoder_config("uart", channel, None, baud, data_bits, parity, 1, invert, None, None, None, None,
+                         0, 0, 8, None, None, "ascii")
+    caps = await captures()
+    last = caps[-1]["id"] if caps else 0
+    was_running = (await status())["continuous"]
+    if not was_running:
+        await post("/api/start")
+    lines, partial, n = [], "", 0
+    end = time.monotonic() + duration_s
+    try:
+        while time.monotonic() < end:
+            new = [c for c in await captures() if c["id"] > last]
+            for meta in new:
+                last = meta["id"]
+                n += 1
+                ann = (await post(f"/api/captures/{meta['id']}/decode", {"decoders": [dec]}))["ann"]
+                if meta.get("gap_ms") and partial:
+                    partial += " ⋯"
+                t_line = None
+                for a in ann:
+                    v = a.get("val")
+                    if t_line is None:
+                        t_line = meta["t"] + a["s"] / 20e6
+                    if v == 10:
+                        lines.append(f"{wall(t_line)}  {partial}")
+                        partial, t_line = "", None
+                    elif v != 13:
+                        partial += a["text"] if len(a["text"]) == 1 else f"<{a['text']}>"
+            await asyncio.sleep(0.2)
+    finally:
+        if not was_running:
+            await post("/api/stop")
+    if partial:
+        lines.append(f"(unterminated) {partial}")
+    head = f"UART CH{channel:02d} @ {baud} baud for {duration_s:.1f} s — {n} captures, {len(lines)} lines"
+    return head + ("\n" + "\n".join(lines[-500:]) if lines else "\n(no data — check channel, baud and polarity)")
+
+
+@mcp.tool()
+async def read_waveform(capture_id: int | None = None, channels: list[int] | None = None,
+                        start_ms: float | None = None, end_ms: float | None = None, width: int = 100) -> str:
+    """Render channels as a text waveform so you can see their shape. Legend: '‾' high,
+    '_' low, '|' one transition in that column, '#' several transitions. Without start/end
+    it zooms to the region with activity. width = characters (20-300)."""
+    meta = await resolve_capture(capture_id)
+    width = max(20, min(300, width))
+    want = chans_or_all(channels)
+    if start_ms is None or end_ms is None:
+        st = await get(f"/api/captures/{meta['id']}/stats", ch=",".join(map(str, want)))
+        firsts = [s["first_edge_s"] for s in st["channels"].values() if s["edges"]]
+        lasts = [s["last_edge_s"] for s in st["channels"].values() if s["edges"]]
+        if firsts:
+            a, b = min(firsts), max(lasts)
+            pad = max((b - a) * 0.04, 20e-6)
+            start_ms = (a - pad) * 1e3 if start_ms is None else start_ms
+            end_ms = (b + pad) * 1e3 if end_ms is None else end_ms
+        else:
+            start_ms, end_ms = start_ms or 0.0, end_ms or meta["dur"] * 1e3
+    s0 = max(0, int(start_ms * 20e3))
+    s1 = min(meta["n"], int(end_ms * 20e3))
+    if s1 <= s0:
+        raise ToolError("end_ms must be after start_ms")
+    w = await get(f"/api/captures/{meta['id']}/wave", start=s0, end=s1, px=width, ch=",".join(map(str, want)))
+    col = (s1 - s0) / width
+    out = [f"Capture id {meta['id']}  {ft(s0 / 20e6)} → {ft(s1 / 20e6)}  ({ft(col / 20e6)} per character)"]
+    for c in want:
+        d = w["ch"][str(c)]
+        if "b" in d:
+            row = "".join({"0": "_", "1": "‾", "2": "#"}[x] for x in d["b"][:width])
+        else:
+            cnt = [0] * width
+            for e in d["e"]:
+                k = int((e - s0) / col)
+                if 0 <= k < width:
+                    cnt[k] += 1
+            lvl, row = d["l0"], ""
+            for k in range(width):
+                if cnt[k] == 0:
+                    row += "‾" if lvl else "_"
+                else:
+                    row += "|" if cnt[k] == 1 else "#"
+                    lvl ^= cnt[k] & 1
+        out.append(f"CH{c + 1:02d} {row}")
+    ruler = [" "] * width
+    for frac in (0, 0.5, 1):
+        lab = ft((s0 + (s1 - s0) * frac) / 20e6)
+        pos = min(width - len(lab), int(frac * (width - 1)))
+        ruler[pos:pos + len(lab)] = lab
+    out.append("     " + "".join(ruler))
+    return "\n".join(out)
+
+
+@mcp.tool()
+async def get_edges(channel: int, capture_id: int | None = None, start_ms: float = 0,
+                    end_ms: float = 500, limit: int = 200) -> str:
+    """Exact transition times of one channel within a window (times in µs from capture
+    start, and the level after each edge). Use for precise timing analysis."""
+    meta = await resolve_capture(capture_id)
+    r = await get(f"/api/captures/{meta['id']}/edges", ch=ch_ok(channel), start=int(start_ms * 20e3),
+                  end=int(end_ms * 20e3), limit=max(1, min(5000, limit)))
+    lines = [f"CH{channel:02d}, capture id {meta['id']}, {start_ms} → {end_ms} ms: level at start "
+             f"{'HIGH' if r['level_at_start'] else 'LOW'}, {r['total_in_range']} edges"
+             + (f" (showing first {len(r['edges'])})" if r["truncated"] else "")]
+    prev = None
+    for e, lv in zip(r["edges"], r["levels_after"]):
+        dt = f"  (+{ft((e - prev) / 20e6)})" if prev is not None else ""
+        lines.append(f"  {e / 20:12.2f} µs  → {'HIGH' if lv else 'LOW '}{dt}")
+        prev = e
+    return "\n".join(lines)
+
+
+@mcp.tool()
+async def measure(channel: int, time_ms: float, capture_id: int | None = None) -> str:
+    """Measure one channel around a point in time: current level, width of the pulse under
+    that point, period, frequency and duty cycle."""
+    meta = await resolve_capture(capture_id)
+    m = await get(f"/api/captures/{meta['id']}/measure", ch=ch_ok(channel), t=int(time_ms * 20e3))
+    parts = [f"CH{channel:02d} at {time_ms} ms: {'HIGH' if m['level'] else 'LOW'}"]
+    if m.get("width"):
+        parts.append(f"pulse {ft(m['width'] / 20e6)}")
+    if m.get("period"):
+        parts.append(f"period {ft(m['period'] / 20e6)} ({ff(20e6 / m['period'])})")
+    if m.get("duty") is not None:
+        parts.append(f"duty {m['duty'] * 100:.1f} %")
+    if m.get("prev") is None and m.get("next") is None:
+        parts.append("no edges in this capture")
+    return " · ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# tools — files
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def export_capture(path: str, fmt: Literal["sr", "vcd", "csv"] = "sr", capture_id: int | None = None,
+                         all_captures: bool = False, uart_channel: int | None = None, uart_baud: int = 115200) -> str:
+    """Save a capture to a file: 'sr' (sigrok/PulseView), 'vcd', or 'csv' (decoded data —
+    give uart_channel/uart_baud). all_captures=True exports every capture in memory (.vcd keeps
+    real timing and gaps). Relative paths are relative to the repository's exports/ folder."""
+    if not os.path.isabs(path):
+        path = os.path.join(HERE, "exports", path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    ids = "all" if all_captures else [(await resolve_capture(capture_id))["id"]]
+    decs = []
+    if fmt == "csv":
+        if uart_channel is None:
+            raise ToolError("csv export needs uart_channel (decoded data)")
+        decs = [decoder_config("uart", uart_channel, None, uart_baud, 8, "none", 1, False,
+                               None, None, None, None, 0, 0, 8, None, None, "ascii")]
+    data = await post_raw("/api/export", {"fmt": fmt, "ids": ids, "decoders": decs})
+    with open(path, "wb") as f:
+        f.write(data)
+    return f"Wrote {len(data):,} bytes to {path}"
+
+
+@mcp.tool()
+async def recording(on: bool) -> str:
+    """Start or stop saving every new capture to disk (recordings/<date-time>/)."""
+    await post("/api/record", {"on": on})
+    await asyncio.sleep(0.3)
+    st = await status()
+    return f"Recording {'ON → ' + st['recording'] if st['recording'] else 'off'}"
+
+
+@mcp.tool()
+async def list_recordings() -> str:
+    """List saved recording sessions."""
+    recs = await get("/api/recordings")
+    if not recs:
+        return "No recordings."
+    return "\n".join(f"{r['name']}  {r['captures']} captures  {r['bytes'] / 1024:.0f} KB" for r in recs)
+
+
+@mcp.tool()
+async def load_recording(name: str) -> str:
+    """Load a saved recording into memory (replaces the captures in memory) so it can be
+    analysed with the other tools."""
+    r = await post("/api/recordings/load", {"name": name})
+    return f"Loaded {name}: {r['captures']} captures.\n" + await list_captures(10)
+
+
+@mcp.tool()
+async def clear_captures() -> str:
+    """Delete all captures from memory (recordings on disk are kept)."""
+    await request("DELETE", "/api/captures")
+    return "Captures cleared."
+
+
+# ---------------------------------------------------------------------------
+# resources
+# ---------------------------------------------------------------------------
+
+@mcp.resource("atk://docs/protocol", name="protocol", mime_type="text/markdown",
+              description="USB protocol reference of the ATK DL16 Plus")
+def protocol_doc() -> str:
+    return open(os.path.join(HERE, "docs", "protocol.md")).read()
+
+
+@mcp.resource("atk://docs/hardware", name="hardware", mime_type="text/markdown",
+              description="Analyzer specs, pinout and the test-signal setup")
+def hardware_doc() -> str:
+    return open(os.path.join(HERE, "docs", "hardware.md")).read()
+
+
+if __name__ == "__main__":
+    mcp.run("stdio")

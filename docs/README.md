@@ -6,6 +6,7 @@
 | [protocol.md](protocol.md) | Protocol reference — endpoints, every command byte-for-byte, responses, boot and capture sequences, stream and sample format |
 | [python-library.md](python-library.md) | `atk_driver` / `atk_analysis` API, file formats, `atk_record.py` CLI, other scripts |
 | [web-app.md](web-app.md) | The **ATK Logic** web app — usage guide with screenshots, keyboard shortcuts, HTTP/WebSocket API, architecture |
+| [mcp-server.md](mcp-server.md) | **MCP server** — let AI assistants (Claude Code, Claude Desktop, …) control the analyzer: setup, tools, example session |
 | [hardware.md](hardware.md) | The DL16 Plus (photos, specs, pinout) and the D1 mini test-signal rig (wiring, firmware, flashing) |
 | **Presentation** — [PDF](presentation/alientek-dl16-presentation.pdf) · [HTML](presentation/index.html) | 20-slide deck: the repo and how we took control of the device, step by step |
 

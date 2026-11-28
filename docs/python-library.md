@@ -150,6 +150,8 @@ sigs = A.signals_from_packed(cap.packed)     # all 16 channels
 | `high_fraction()` | fraction of time high |
 | `wave(start, end, px)` | view summary: `{"l0", "e": [...]}` exact edges if ≤ 2·px, else `{"l0", "b": "0120…"}` one char per pixel (`2` = mixed) |
 | `measure(t)` | around sample `t`: `level`, `prev`/`next` edge, `width`, `period`, `duty` |
+| `stats(rate)` | edges, initial/final level, high fraction, first/last edge, min/max pulse, median high/low, period, frequency, duty, `periodic` |
+| `edges_between(start, end, limit)` | edges in a window with the level after each, `truncated` flag |
 
 ### Decoders
 

@@ -92,6 +92,45 @@ class Signal:
         b = np.where(n_in > 0, 2, lvl).astype(np.uint8) + 48
         return {"l0": l0, "b": b.tobytes().decode()}
 
+    def stats(self, rate: float) -> dict:
+        """Per-channel summary: activity, pulse widths and (for periodic signals) frequency."""
+        out = {"edges": int(len(self.e)), "initial_level": self.l0,
+               "final_level": int(self.l0 ^ (len(self.e) & 1)),
+               "high_fraction": round(self.high_fraction(), 6)}
+        if len(self.e) == 0:
+            return out
+        out["first_edge_s"] = float(self.e[0] / rate)
+        out["last_edge_s"] = float(self.e[-1] / rate)
+        if len(self.e) >= 2:
+            seg = np.diff(self.e).astype(np.int64)               # complete pulses between edges
+            lv = self.after_edge_levels()[:-1]                    # level during each pulse
+            hi, lo = seg[lv == 1], seg[lv == 0]
+            out["min_pulse_s"] = float(seg.min() / rate)
+            out["max_pulse_s"] = float(seg.max() / rate)
+            if len(hi):
+                out["median_high_s"] = float(np.median(hi) / rate)
+            if len(lo):
+                out["median_low_s"] = float(np.median(lo) / rate)
+            rising = self.e[self.after_edge_levels() == 1].astype(np.int64)
+            if len(rising) >= 3:
+                per = np.diff(rising)
+                med = float(np.median(per))
+                out["median_period_s"] = med / rate
+                out["frequency_hz"] = rate / med
+                # periodic if most periods are within 5 % of the median
+                out["periodic"] = bool(np.mean(np.abs(per - med) <= 0.05 * med + 1) > 0.9)
+                if len(hi) and out["periodic"]:
+                    out["duty_cycle"] = float(np.median(hi) / med)
+        return out
+
+    def edges_between(self, start: int, end: int, limit: int) -> dict:
+        lo = int(np.searchsorted(self.e, start, side="left"))
+        hi = int(np.searchsorted(self.e, end, side="left"))
+        sel = self.e[lo:min(hi, lo + limit)]
+        return {"level_at_start": int(self.level_at([start])[0]), "edges": sel.tolist(),
+                "levels_after": (self.l0 ^ ((np.arange(lo, lo + len(sel)) + 1) & 1)).tolist(),
+                "total_in_range": hi - lo, "truncated": hi - lo > limit}
+
     def measure(self, t: int) -> dict:
         """Pulse / period / duty around sample t."""
         i = int(np.searchsorted(self.e, t, side="right"))  # edges ≤ t

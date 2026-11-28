@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "atk-logic": {
+      "command": "myenv/bin/python3",
+      "args": ["atk_mcp.py"],
+      "env": {
+        "ATK_URL": "http://127.0.0.1:8080"
+      }
+    }
+  }
+}

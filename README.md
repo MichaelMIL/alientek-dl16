@@ -21,6 +21,8 @@ logic analyzer, plus a browser-based analyzer app built on it.
   capture history, software trigger, recording to disk, search, light/dark themes.
 * **Export** — sigrok `.sr` (PulseView), `.vcd` (with real timing across captures), `.csv`.
 * **Headless recorder** — `atk_record.py` for long unattended sessions.
+* **MCP server** — `atk_mcp.py` lets AI assistants capture, measure and decode
+  ("what is CH2 printing?") — captures show up live in the web app.
 * **Protocol documentation** — every command, response and stream field written down.
 
 | Decoded UART in the web app | The same capture in PulseView |
@@ -42,12 +44,15 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 # 3a. web app
 python3 atk_server.py --open                 # → http://127.0.0.1:8080
 
-# 3b. or record from the command line
+# 3b. or let an AI assistant drive it (Claude Code picks up .mcp.json in this repo)
+claude mcp add atk-logic -- "$PWD/myenv/bin/python3" "$PWD/atk_mcp.py"
+
+# 3c. or record from the command line
 python3 atk_record.py --uart 2:115200        # prints decoded UART on CH02, saves to recordings/
 ```
 
 ```python
-# 3c. or use the library
+# 3d. or use the library
 from atk_driver import ATK
 import atk_analysis as A
 
@@ -71,6 +76,7 @@ this project's code.
 | [docs/protocol.md](docs/protocol.md) | Protocol reference |
 | [docs/python-library.md](docs/python-library.md) | Driver / analysis API, recorder CLI, file formats |
 | [docs/web-app.md](docs/web-app.md) | Web app guide and API |
+| [docs/mcp-server.md](docs/mcp-server.md) | MCP server for AI assistants |
 | [docs/hardware.md](docs/hardware.md) | The analyzer and the D1 mini test rig |
 | [Presentation (PDF)](docs/presentation/alientek-dl16-presentation.pdf) | 20 slides: the project and how we took control of the device |
 
@@ -103,6 +109,8 @@ atk_analysis.py      edge lists, decoders, exporters
 atk_server.py        web app backend (aiohttp)
 web/                 web app front end (HTML/CSS/JS, no build step)
 atk_record.py        headless continuous recorder
+atk_mcp.py           MCP server (AI-assistant control, via the web backend)
+.mcp.json            registers atk_mcp.py with Claude Code in this repo
 boot.py              protocol constants + standalone boot test
 esp_hello/main.py    MicroPython test signal for a Wemos D1 mini
 docs/                documentation, images, image-generation tools

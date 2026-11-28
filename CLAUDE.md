@@ -28,6 +28,7 @@ Reverse-engineer the USB protocol and write a Python driver that boots and captu
 | `atk_server.py` + `web/` | **Web app** (`python3 atk_server.py` → http://127.0.0.1:8080): single/continuous capture, live console, UART/SPI/I2C decoders, recording, .sr/.vcd/.csv export |
 | `atk_driver.py` | Driver class `ATK` (single usb1 handle): `init()` (auto-runs ATK if FPGA uninitialised), `capture()` → `Capture`; fast re-arm ≈0.65 s/capture |
 | `atk_analysis.py` | Edge-list signals, waveform summaries, UART/SPI/I2C decoders, exporters |
+| `atk_mcp.py` + `.mcp.json` | MCP server for AI assistants (18 tools); talks to atk_server over HTTP, auto-starts it. Docs: `docs/mcp-server.md` |
 | `atk_record.py` | Headless continuous recorder (`--captures`, `--minutes`, `--uart 2:115200`) → `recordings/` |
 | `stream.py` | Earlier one-shot capture script (superseded by atk_driver) |
 | `decode.py` | Split raw stream per channel (20 MS/s, LSB-first), UART decode, `--vcd` export |

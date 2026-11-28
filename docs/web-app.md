@@ -253,6 +253,8 @@ All bodies are JSON.
 | `DELETE /api/captures` | | clear memory |
 | `GET /api/captures/{id}/wave` | `start`, `end`, `px`, `ch` (comma list) | per channel exact edges or a per-pixel summary |
 | `GET /api/captures/{id}/measure` | `ch`, `t` | level, pulse width, period, duty around sample `t` |
+| `GET /api/captures/{id}/stats` | `ch` (comma list, optional) | per-channel statistics (frequency, duty, pulse widths, …) |
+| `GET /api/captures/{id}/edges` | `ch`, `start`, `end`, `limit` | exact edges in a window |
 | `POST /api/captures/{id}/decode` | `{"decoders": [...]}` | annotations (see [python-library.md](python-library.md#decoders)) |
 | `POST /api/export` | `{"fmt": "sr"\|"vcd"\|"csv", "ids": [..] \| "all", "names": [...], "decoders": [...]}` | file download |
 | `GET /api/recordings` | | saved sessions |

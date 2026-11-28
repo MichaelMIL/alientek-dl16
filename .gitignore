@@ -18,3 +18,7 @@ capture_live.bin
 # Only the analyzer-filtered copies are published.
 usb_captures/*
 !usb_captures/*.analyzer.pcapng
+
+# runtime output
+atk_server.log
+exports/
