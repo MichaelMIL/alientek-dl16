@@ -17,7 +17,8 @@ logic analyzer, plus a browser-based analyzer app built on it.
   loss — straight from Python over libusb. Sample rate, capture length (up to ≈218 M samples
   per channel), input threshold and recorded channels are configurable.
 * **Hardware trigger** — rising / falling / any edge / high / low per channel, with pre-trigger.
-* **PWM outputs** — PWM0 / PWM1, 1 Hz – 20 MHz.
+* **PWM outputs** — PWM0 / PWM1 commands decoded (stop commands match the vendor's byte for
+  byte); the start command is **not yet confirmed** to produce a signal on hardware.
 * **Continuous capture** — back-to-back captures (at the default 20 MS/s × 500 ms: every
   ~0.65 s, ~72–77 % time coverage).
 * **Decoders** — UART, SPI, I²C.

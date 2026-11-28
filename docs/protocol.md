@@ -125,6 +125,10 @@ stop:   [(ch + 1) << 4]                                          ch 0 = PWM0, 1 
 Vendor range 1 Hz … 20 MHz, 3.3 V. The two "PARAM" commands of the boot sequence are the
 stops for both outputs.
 
+**Status:** the stop encoding is confirmed (matches captured commands); the start command is
+accepted by the device but no output was seen yet on a PWM0 → channel-2 jumper (2026-11-28) —
+unverified.
+
 ## 4. Responses
 
 | Response | First bytes | Notes |
