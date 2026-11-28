@@ -72,7 +72,7 @@ Keep these docs updated when the protocol understanding or the tools change.
 ## Open Tasks
 - [x] Command checksum solved (vendor `gCRC32`, see docs/protocol.md §3.2); `0x11` decoded (rate/depth/threshold)
 - [x] Simple trigger (0x12), channel selection, 1 GHz, PWM (0x17), no vendor app needed
-- [ ] Stage (0x13) / serial (0x14) triggers, RLE, roll mode
+- [ ] Stage (0x13) / serial (0x14) triggers, RLE, roll mode — see `TODO.md`
 
 ## Notes
 - `usbmon` must be unloaded before running scripts (it steals IN packets): `sudo rmmod usbmon`
