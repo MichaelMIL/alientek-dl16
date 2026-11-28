@@ -1,0 +1,206 @@
+# ATK DL16 Plus — USB protocol reference
+
+Everything here was derived from USB traces of the vendor app and verified against the
+real device (see [reverse-engineering.md](reverse-engineering.md) for how). Byte values
+are hex. "Confirmed" = observed and reproduced by our driver; "inferred" = consistent with
+all data but not proven.
+
+---
+
+## 1. USB identity
+
+| Field | Value |
+|-------|-------|
+| VID:PID | `1a86:ffcc` (QinHeng / WCH vendor ID), product string "ATK-Logic-Analyzer" |
+| bcdUSB / bcdDevice | 2.00 / 2.00 — runs at **USB 2.0 High-Speed** |
+| Configuration | 1 configuration, self-powered, 250 mA |
+| Interface 0 | class `0xff` (vendor specific), 2 endpoints |
+| EP `0x02` | Bulk OUT, 512-byte packets — **commands** |
+| EP `0x81` | Bulk IN, 512-byte packets — **responses and capture stream** |
+
+No control transfers beyond standard enumeration (`GET_DESCRIPTOR`, `SET_CONFIGURATION 1`)
+are used.
+
+A Linux udev rule lets normal users open the device:
+
+```bash
+echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="ffcc", MODE="0666"' \
+  | sudo tee /etc/udev/rules.d/99-atk-logic-analyzer.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+## 2. Power-up initialisation (vendor step)
+
+After power-up the device does not answer any IN request until the vendor app has
+initialised it (presumably loading the FPGA). **Confirmed workaround:** start
+`/opt/apps/atk-logic/ATK-Logic`, wait for the log line containing `设备连接成功`
+("device connected"), then kill it with **SIGKILL** — a normal exit de-initialises the
+device. The state survives until the device loses power. `atk_driver.ATK.init()` does this
+automatically when the probe gets no answer.
+
+## 3. Command formats
+
+### 3.1 Short commands — 510 bytes
+
+```
+0a <type> [arg] 0b   + padding to 510 bytes
+```
+
+Only the first 8 bytes matter (bytes 9+ in vendor traces are uninitialised host memory;
+the device ignores them). `CMD_START` additionally uses bytes 8–15.
+
+| Name | Bytes 0–7 | Bytes 8–15 | Response |
+|------|-----------|------------|----------|
+| `CMD_PROBE` | `0a 81 0b 00 00 00 00 00` | — | `0xFF × 512` while not ready, then identity |
+| `CMD_CFG_0` | `0a 87 00 0b 00 00 00 00` | — | ack `0a 87 01 NN` |
+| `CMD_CFG_1` | `0a 87 01 0b 00 00 00 00` | — | ack, or the arm-status cycle (§5) |
+| `CMD_START` | `0a 87 00 0b 00 00 00 00` | `00 00 00 01 00 08 00 00` | ack → device idle/ready |
+| `CMD_START_A` | `0a 87 00 0b 00 00 00 00` | `37 00 00 01 00 08 00 00` | vendor re-arm step (optional) |
+
+### 3.2 Long commands — 2048 bytes
+
+Four 512-byte **records** at `0x000`, `0x200`, `0x400`, `0x600`. Each record is
+`00 00` + up to 6 bytes + zero padding. **Records 1–3 are not padding** — a command with
+zeroed records 1–3 is silently ignored.
+
+Reading the 16-bit words round-robin (record0 word0, record1 word0, record2 word0,
+record3 word0, record0 word1, …) gives the logical command:
+
+```
+0a  <type>  <len>  <payload: len bytes, last byte always 0b>  <tail: 4 bytes>
+```
+
+![2048-byte command layout](images/command_layout.svg)
+
+The 4-byte **tail** behaves like a checksum but is **not** any standard CRC-32 variant
+(see [reverse-engineering.md §13](reverse-engineering.md#13-open-problem--the-command-checksum)).
+Until it is solved, only the commands below (captured from the vendor app) can be sent.
+
+| Name | Type | Records 0 · 1 · 2 · 3 (bytes after `00 00`) | Payload (de-interleaved) | Meaning |
+|------|------|---------------------------------------------|--------------------------|---------|
+| `CMD_FPGA` | `10` | `0a 10` · `01 0b` · `38 dd` · `3a c2` | `0b` | FPGA config → capability response |
+| `CMD_PARAM_EF` | `17` | `0a 17 ef` · `02 20` · `0b 40` · `08 ce` | `20 0b` | capture parameter |
+| `CMD_PARAM_C9` | `17` | `0a 17 c9` · `02 10` · `0b ec` · `38 17` | `10 0b` | capture parameter |
+| `CMD_SAMPLE_RATE` | `11` | `0a 11 98 00 0b d0` · `0e 00 00 a0 48 68` · `10 06 86 01 37 00` · `80 96` | `00 10 06 80 96 98 00 00 a0 86 01 00 00 0b` | depth **10 000 000** (`80 96 98 00`), `100 000` (`a0 86 01 00`), 20 MS/s stream |
+| `CMD_TRIGGER_CFG` | `12` | `0a 12 ff ff b5 6e` · `0b ff ff 00 00 00` · `ff ff 00 0b 00 00` · `ff ff 0d c2 00 00` | `ff ×8 00 00 0b` | trigger masks = don't care; **starts the stream** |
+| `CMD_STOP` | `15` | `0a 15` · `01 0b` · `7d 29` · `4d bf` | `0b` | stop capture |
+| `CMD_TYPE_18` | `18` | `0a 18` · `01 0b` · `30 57` · `e3 0a` | `0b` | used in the vendor re-arm (optional) |
+
+The byte names `EF` / `C9` in the parameter command names are historical: those bytes are
+actually the last byte of each command's tail.
+
+## 4. Responses
+
+| Response | First bytes | Notes |
+|----------|-------------|-------|
+| Not ready | `ff ff ff ff …` (512 B) | Repeat the probe |
+| Identity | `0a 81 01 61 01 09 02 00 …` | revision `'a'` (0x61), firmware **9.2** (bytes 5–6). Static |
+| Ack | `0a 87 01 NN NN NN …` | `NN` = session counter, +1 per exchange, persists across host sessions |
+| Capability | `0a 02 10 02 36 00 …` | Reply to `CMD_FPGA`; byte 4 = 0x36 (54) |
+| Arm-status cycle | `0d 00 16 0b` · `ff 00 08 44` · `01 02 4c 31` · `0a 02 10 02 36` (repeating) | Sent by an already-armed device after `CMD_FPGA` / `CMD_CFG_1` |
+
+## 5. Boot sequence
+
+```
+CMD_PROBE                    repeat until identity (0xFF = not ready)
+CMD_CFG_0, CMD_CFG_1         → 2 acks
+CMD_FPGA                     → capability
+   ├─ fresh device:          wait ~300 ms, CMD_PARAM_EF, CMD_PARAM_C9, CMD_START → ack
+   └─ already armed          (capability followed by > 5 arm-status blocks):
+                             CMD_STOP, drain, then the vendor re-arm:
+                             CMD_START_A, 1.7 s, CMD_CFG_1, PARAM_EF, PARAM_C9, TYPE_18, CMD_START
+→ device idle
+```
+
+A device comes up "already armed" when the vendor app was killed mid-session, which is
+the normal case after the init step in §2.
+
+## 6. Capture sequence
+
+![Boot and capture sequence](images/capture_sequence.svg)
+
+```
+CMD_CFG_1                    → ack (or arm-status cycle)
+CMD_SAMPLE_RATE (0x11)
+  host: queue ≥ 30 × 16 KB bulk IN transfers NOW
+CMD_TRIGGER_CFG (0x12)       → stream starts immediately (~40 MB/s for ~0.5 s)
+… read until 0x060a idle frames appear after the data frames …
+CMD_STOP (0x15)              → drain remaining 0x060a frames
+→ device idle; next capture can start immediately with CMD_CFG_1
+```
+
+**Re-arm.** After `CMD_STOP` the device accepts the next `CMD_CFG_1 → 0x11 → 0x12`
+immediately (confirmed). The vendor's longer re-arm (`CMD_START_A`, 1.7 s wait, …) is not
+needed. Back-to-back captures take 0.65–0.69 s each, i.e. ~72–77 % time coverage.
+
+**Transfer timing matters.** If only one IN transfer is in flight at a time, the device
+aborts the capture after ~48 KB (FIFO overflow). Keep ~32 transfers queued (libusb async).
+
+## 7. Stream format
+
+![Stream frame format](images/stream_frame.svg)
+
+### 7.1 Frames
+
+The stream is a sequence of **2048-byte frames**, each four 512-byte sectors with 16-bit
+words interleaved round-robin, exactly like commands. After de-interleaving:
+
+| Offset | Size | Field |
+|--------|------|-------|
+| 0 | 2 | type (LE): `0x040a` first frame, `0x030a` second, `0x010a` data, `0x060a` idle / end |
+| 2 | 2 | `len` (LE): `0x07f2` = 2034 for full data frames, `0x0152` = 338 for the last frame of each channel |
+| 4 | 2 | channel `0 … 15` |
+| 6 | `len − 2` | samples |
+| 6 + len − 2 | 2 | trailer `00 0b` |
+
+### 7.2 Order
+
+```
+0x040a, 0x030a,
+16 × 615 full data frames   (channel 0, 1, … 15, 0, 1, … — one frame per channel in rotation)
+16 short data frames        (one per channel)
+0x060a idle frames until CMD_STOP
+```
+
+= **9 856 data frames per capture**, always.
+
+### 7.3 Samples
+
+* 1 bit per sample, **LSB first** within each byte.
+* Per channel: 615 × 2032 + 336 = 1 250 016 bytes. The first **1 250 000 bytes =
+  10 000 000 samples** are real; the last 16 bytes are `0x55` / `0xAA` padding.
+* **Sample rate 20 MS/s** — measured with a 115 200-baud UART (one bit = 173.6 samples) and
+  consistent with the vendor spec (DL16 Plus "Stream: 20 MHz @ 16 ch").
+* One capture = 10 M samples = **500 ms** on all 16 channels.
+* Channel numbers 0–15 match the pin labels printed on the device; the software calls them
+  CH01–CH16.
+
+Minimal parser (numpy):
+
+```python
+import numpy as np
+
+def split_channels(raw: bytes):
+    n = len(raw) // 2048
+    fr = np.frombuffer(raw[:n * 2048], np.uint8).reshape(n, 4, 256, 2)
+    w = fr.transpose(0, 2, 1, 3).reshape(n, 2048)           # de-interleave words
+    typ = w[:, 0] | w[:, 1].astype(np.uint16) << 8
+    ln  = w[:, 2] | w[:, 3].astype(np.uint16) << 8
+    ch  = w[:, 4] | w[:, 5].astype(np.uint16) << 8
+    parts = [[] for _ in range(16)]
+    for i in np.nonzero(typ == 0x010a)[0]:
+        parts[ch[i]].append(w[i, 6:6 + ln[i] - 2])          # drop 00 0b trailer
+    packed = [np.concatenate(p)[:1_250_000] for p in parts]
+    return [np.unpackbits(p, bitorder="little") for p in packed]   # 10 M samples each
+```
+
+## 8. Unknowns
+
+| Item | Status |
+|------|--------|
+| 4-byte command tail algorithm | unknown — blocks custom sample rates, depths and hardware triggers |
+| Meaning of the `100 000` and `00 10 06` fields in 0x11 | unknown |
+| What the vendor app uploads during power-up init | unknown (worked around with SIGKILL) |
+| Buffer mode (up to 500 MS/s on the Plus) | not explored — only stream mode is used |
+| PWM outputs (PWM0/PWM1 pins) | not explored |
+| Threshold voltage setting | not explored (vendor app supports −5 … +5 V) |

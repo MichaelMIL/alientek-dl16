@@ -1,0 +1,141 @@
+# Hardware
+
+## The analyzer — ALIENTEK ATK DL16 Plus
+
+<p align="center">
+  <img src="images/device_top.png" alt="ATK DL16 top view" width="420">
+</p>
+
+| USB-C side | 20-pin channel header |
+|:---:|:---:|
+| <img src="images/device_usb_side.png" alt="USB-C side" width="380"> | <img src="images/device_header.png" alt="20-pin header" width="460"> |
+
+<sub>Product photos: ATK-Logic User Manual (V1.7), © ALIENTEK, from
+<code>/opt/apps/atk-logic/ATK-Logic_en_US.pdf</code> shipped with the vendor software.</sub>
+
+### Specifications (vendor manual, DL16 Plus)
+
+| | |
+|---|---|
+| Channels | 16 |
+| Interface | USB-C, **USB 2.0** |
+| Max sample rate — buffer mode | 1 GHz (8 ch) · 500 MHz (16 ch) |
+| Max sample rate — stream mode | 100 MHz (3 ch) · 50 MHz (6 ch) · **20 MHz (16 ch)** |
+| Hardware memory | 3.5 Gbit |
+| Min. pulse width / max. frequency | 2 ns / 200 MHz |
+| Input voltage / impedance | −40 … +40 V / 250 kΩ ‖ 15 pF |
+| Threshold | −5 … +5 V in 0.1 V steps |
+| PWM outputs | 2 × 1 Hz … 20 MHz, fixed 3.3 V |
+| Supply | 5 V, max 250 mA |
+| Size | 75 × 53 × 12 mm |
+
+This project's driver uses **stream mode at 20 MHz with all 16 channels** — exactly the
+rate we measured independently (see [reverse-engineering.md §11](reverse-engineering.md#11-phase-9--bit-order-trailer-and-sample-rate)).
+Buffer mode, thresholds and the PWM outputs are not supported yet.
+
+### Indicator LED
+
+| Red | Green | Blue | Off |
+|-----|-------|------|-----|
+| disconnected | connected | capturing | power off / firmware update |
+
+### 20-pin header
+
+```
+ PWM0  G   7   6   5   4   3   2   1   0
+ PWM1  G  15  14  13  12  11  10   9   8
+```
+
+`G` = ground, `0`–`15` = channel inputs, `PWM0` / `PWM1` = PWM outputs. The software names
+channel *n* **CH(n+1)**: pin `0` = CH01 … pin `15` = CH16.
+
+### What the device reports
+
+From USB descriptors and the vendor app's log:
+
+| | |
+|---|---|
+| USB ID | `1a86:ffcc` "ATK-Logic-Analyzer" (VID of QinHeng / WCH) |
+| USB | 2.0 High-Speed, vendor-specific interface, bulk EP `0x02` OUT / `0x81` IN, 512-byte packets |
+| Power | self-powered descriptor, 250 mA |
+| Identity response | revision `a`, firmware **9.2** |
+| Vendor-app log | `DL16 Plus, 端口:9, 速度:2.0, MFW:19, FFW:222, HFW:2, SFW:0` — model, port, USB speed 2.0, and firmware versions (MFW / FFW / HFW / SFW — presumably MCU, FPGA, hardware and software) |
+
+---
+
+## Test signal: Wemos D1 mini
+
+A known signal was needed to work out the sample format. A Wemos D1 mini sends
+`hello world\r\n` on its UART TX pin every 500 ms.
+
+![Wiring](images/wiring.svg)
+
+| Item | Detail |
+|------|--------|
+| Board | Wemos D1 mini — ESP8266EX, 4 MB flash, CH340 USB-serial (`/dev/ttyUSB0`) |
+| Firmware | MicroPython v1.29.0 (`ESP8266_GENERIC`) |
+| Script | [`esp_hello/main.py`](../esp_hello/main.py) |
+| Signal | UART0 TX (GPIO1) · 115 200 baud 8N1 · `hello world\r\n` every 500 ms · on-board LED blinks per message |
+
+### Wiring
+
+| D1 mini | DL16 header | Software name |
+|---------|-------------|---------------|
+| TX (GPIO1) | `1` | **CH02** — the decoded signal |
+| RX (GPIO3) | `0` | CH01 — idles high (driven by the CH340's TX) |
+| G | `G` | — |
+
+### The script
+
+```python
+# esp_hello/main.py — MicroPython on Wemos D1 mini (ESP8266)
+import machine, time
+
+uart = machine.UART(0, 115200)
+led = machine.Pin(2, machine.Pin.OUT)  # onboard LED (active low) blinks per message
+
+while True:
+    led.value(0)
+    uart.write(b"hello world\r\n")
+    led.value(1)
+    time.sleep_ms(500)
+```
+
+### Flashing it
+
+```bash
+source myenv/bin/activate                      # esptool, mpremote, pyserial are in requirements.txt
+
+esptool --port /dev/ttyUSB0 flash-id           # → ESP8266EX, 4MB
+esptool --port /dev/ttyUSB0 --baud 460800 read-flash 0 ALL d1mini_backup.bin   # back up first!
+esptool --port /dev/ttyUSB0 erase-flash
+esptool --port /dev/ttyUSB0 --baud 460800 write-flash --flash-size=detect 0 ESP8266_GENERIC-20260824-v1.29.0.bin
+mpremote connect /dev/ttyUSB0 fs cp esp_hello/main.py :main.py
+mpremote connect /dev/ttyUSB0 reset
+```
+
+The MicroPython image comes from <https://micropython.org/download/ESP8266_GENERIC/>.
+To put the board's original firmware back:
+
+```bash
+esptool --port /dev/ttyUSB0 --baud 460800 write-flash 0 d1mini_backup.bin
+```
+
+Because the D1 mini's TX also goes to the PC through the CH340, the signal can be
+checked without the analyzer:
+
+```bash
+python3 -c "import serial,time; s=serial.Serial('/dev/ttyUSB0',115200,timeout=3); s.dtr=s.rts=False; print(s.read(80))"
+# b'hello world\r\nhello world\r\nhello world\r\n…'
+```
+
+### Result
+
+![Real capture of the test signal](images/uart_hello.svg)
+
+---
+
+## Photos of your own setup
+
+The device images above are vendor product shots. Photos of the actual bench setup
+(analyzer, D1 mini, wiring) can be added as `docs/images/photo_*.jpg` and linked here.

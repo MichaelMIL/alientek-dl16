@@ -1,0 +1,311 @@
+# ATK Logic — web app
+
+A browser-based logic-analyzer front end for the ATK DL16 Plus, built on the
+[Python driver](python-library.md). Single and continuous capture, a waveform viewer with
+measurements, UART/SPI/I²C decoders, a live serial console, recording to disk and export to
+PulseView.
+
+![Web app — overview with live console](images/webapp_overview.png)
+
+---
+
+## Contents
+
+* [Running it](#running-it)
+* [Tour](#tour)
+* [Waveform viewer](#waveform-viewer)
+* [Decoders](#decoders)
+* [Live console](#live-console)
+* [Continuous capture, triggers and recording](#continuous-capture-triggers-and-recording)
+* [Export](#export)
+* [Themes and settings](#themes-and-settings)
+* [Keyboard and mouse](#keyboard-and-mouse)
+* [HTTP / WebSocket API](#http--websocket-api)
+* [Architecture](#architecture)
+* [Troubleshooting](#troubleshooting)
+
+---
+
+## Running it
+
+```bash
+cd alientek
+source myenv/bin/activate          # first time: pip install -r requirements.txt
+python3 atk_server.py --open       # → http://127.0.0.1:8080
+```
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `--port` | `8080` | HTTP port |
+| `--host` | `127.0.0.1` | bind address (localhost only by default — the API controls hardware) |
+| `--no-connect` | off | don't connect to the analyzer on start-up (e.g. to browse recordings) |
+| `--open` | off | open the UI in the default browser |
+
+On start-up the server connects to the analyzer. If the device was power-cycled, it briefly
+launches the vendor app to initialise the FPGA and kills it again — the ATK-Logic window
+may flash up for a few seconds. The status pill turns green (**ready · rev a fw 9.2**) when
+the device is booted.
+
+The front end is plain HTML/CSS/JavaScript with no build step and no internet access needed.
+Stop the server with Ctrl+C (or `pkill -f atk_server.py` if it runs in the background).
+
+---
+
+## Tour
+
+| Area | What's there |
+|------|--------------|
+| **Top bar** | device status, **Connect**, **Capture** (single), **Run/Stop** (continuous), **Rec** (record to disk), the fixed acquisition settings (20 MS/s · 10 M samples · 500 ms), live statistics (captures, cycle time, coverage), **Export**, **Recordings**, settings, theme toggle |
+| **Channels** | show/hide, colour picker, rename, and per-capture activity (edge count, or `hi`/`lo` for flat lines). `all` / `active` buttons |
+| **Decoders** | UART / SPI / I²C decoders; click one to edit, checkbox to enable |
+| **Captures** | history of captures with time, gap since the previous capture, a 16-cell activity strip and a decoded-text preview. **follow** keeps the newest capture on screen |
+| **Viewer** | time ruler, channel rows, decoder rows under their channel, overview strip below |
+| **Bottom panel** | **Console** (live decoded text), **Annotations** (table of every decoded item), **Log** (server events) |
+| **Status bar** | cursor time, cursors A/B, Δt, 1/Δt, zoom level |
+
+---
+
+## Waveform viewer
+
+![Zoomed in on the UART message](images/webapp_uart_zoom.png)
+
+* **Zoom** with the mouse wheel (around the mouse pointer), `+` / `-`, or double-click.
+  **fit** shows the whole 500 ms; **activity** zooms to the region with edges.
+* **Pan** by dragging, with Shift + wheel, a horizontal trackpad swipe, or the ← / → keys.
+* **Overview strip** under the viewer shows the activity of every channel over the whole
+  capture; click or drag in it to jump.
+* Detail is exact at any zoom level: the server sends exact edges when few are visible
+  and per-pixel summaries otherwise (mixed regions are drawn as solid blocks).
+* The view (capture and range) is kept in the URL — reload, or share
+  `http://127.0.0.1:8080/#cap=8&s=2690000&e=2715000`.
+
+### Measurements
+
+![Hover measurement and A/B cursors](images/webapp_measure.png)
+
+* **Hover** over a channel to see its level, the width of the pulse under the pointer, the
+  period, frequency and duty cycle. The gutter shows each channel's level (`0`/`1`) at the
+  pointer.
+* **Click** to place cursor **A**, **Shift+click** or **right-click** for cursor **B**.
+  Cursors snap to a nearby edge. The status bar shows Δt, 1/Δt and the sample count between
+  them. **Esc** clears them.
+
+---
+
+## Decoders
+
+![Decoder editor](images/webapp_decoder_dialog.png)
+
+Decoded data is drawn as labelled boxes in a row directly under the decoded channel
+(errors in red, start/stop conditions in amber). Hover a box for its value in hex, decimal
+and binary.
+
+| Protocol | Channels | Options |
+|----------|----------|---------|
+| **UART** | RX, TX (either optional) | baud, 5–9 data bits, parity none/even/odd, 1/1.5/2 stop bits, inverted (idle-low), MSB first, display ascii/hex/dec/bin |
+| **SPI** | CLK, MOSI, MISO, CS (CS optional) | CPOL, CPHA, word size, bit order, CS active level, display format |
+| **I²C** | SCL, SDA | display format. Shows `S`/`Sr`/`P`, `W 50` / `R 50` addresses, data, NACK |
+
+![Adding an I²C decoder](images/webapp_add_decoder.png)
+
+Decoders run on the server and results are cached per capture. Decoder settings, channel
+names and colours are stored in the browser (localStorage).
+
+### Search and annotation table
+
+![Searching decoded data](images/webapp_search.png)
+
+Type in **Search decoded data…** (or press `/`) to find text across decoded rows — matches
+can span several bytes (`world` above). Enter / Shift+Enter or the ‹ › buttons step through
+matches. The **Annotations** tab lists every decoded item with time and value; filter it
+and click a row to jump there.
+
+![Annotations table](images/webapp_annotations.png)
+
+---
+
+## Live console
+
+The **Console** tab works like a serial monitor fed by the analyzer: every new capture is
+decoded with the active decoders and appended.
+
+* **timestamps** — wall-clock time of the start of each line
+* **capture separators** — a divider with capture number and gap
+* **text / hex** display
+* lines cut by a gap between captures are marked `⋯`
+* **from memory** — decode every capture currently in memory into the console (useful after
+  loading a recording)
+* the console text can be saved from **Export → Console text**
+
+With the D1 mini test signal the console shows a line every 500 ms; about one line in four
+is missing because it fell into a gap between captures (see below).
+
+---
+
+## Continuous capture, triggers and recording
+
+**Run** captures back to back until **Stop**. Each cycle takes about 0.65–0.69 s for 500 ms
+of signal, so ~72–77 % of the time is recorded, with gaps of ~150–200 ms. The gap before each
+capture is shown in the capture list. Gap-free recording isn't possible: the stream already
+runs at ~40 MB/s, the practical limit of USB 2.0.
+
+Settings (gear icon) for unattended runs:
+
+| Setting | Effect |
+|---------|--------|
+| **Keep captures: only with activity** | software trigger — captures with no edges (on the *trigger channels*, or any channel) are discarded |
+| **Trigger channels** | e.g. `1,2`; empty = any channel |
+| **Stop continuous run on activity** | stop as soon as a capture with activity arrives |
+| **Stop after N captures** | stop automatically |
+| **Captures kept in memory** | ring-buffer size (default 200). Captures are stored as edge lists, so even thousands of typical captures fit in memory |
+| **Re-arm mode** | `fast` (STOP only, default) or `full` (the vendor's re-arm sequence, ~3.5 s/capture) |
+
+**Rec** saves every capture to `recordings/<date-time>/` (about 3.6 KB per capture for a
+simple signal). **Recordings** lists saved sessions; **Load** brings one back into the viewer
+with its original timing and gaps.
+
+![Recordings dialog](images/webapp_recordings.png)
+
+For long unattended recordings without a browser use [`atk_record.py`](python-library.md#atk_recordpy--headless-recorder).
+
+---
+
+## Export
+
+![Export menu](images/webapp_export_menu.png)
+
+| Export | Notes |
+|--------|-------|
+| **.sr** (current capture) | sigrok session — open in **PulseView** with sample rate and channel names |
+| **.vcd** (current capture) | Value Change Dump for GTKWave, PulseView, etc. |
+| **.csv** | decoded data: capture, wall time, sample, time, decoder, text, value, kind |
+| **.vcd — all captures** | real timing: captures placed at their wall-clock offsets, gaps preserved |
+| **.sr — all captures** | concatenated (gaps removed) |
+| **Console text** | the console as `.txt` |
+
+![An exported capture in PulseView](images/pulseview_sr.png)
+
+---
+
+## Themes and settings
+
+![Light theme](images/webapp_light.png)
+
+* **Theme:** dark, light or follow the system (`T` toggles light/dark).
+* **Accent colour:** eight presets.
+* **Row height:** compact / normal / large; optional high-level shading and grid lines.
+* Sidebar width and bottom-panel height are draggable.
+* All UI preferences persist in the browser; acquisition settings live on the server.
+
+![Settings dialog](images/webapp_settings.png)
+
+---
+
+## Keyboard and mouse
+
+| Key | Action |
+|-----|--------|
+| `Space` | single capture |
+| `R` | run / stop continuous capture |
+| `F` | fit whole capture |
+| `A` | zoom to activity |
+| `+` / `-` | zoom in / out |
+| `←` / `→` | pan |
+| `[` / `]` | previous / next capture |
+| `/` | focus search |
+| `Esc` | clear cursors |
+| `T` | toggle light / dark |
+
+| Mouse | Action |
+|-------|--------|
+| wheel | zoom around pointer |
+| Shift + wheel, horizontal swipe | pan |
+| drag | pan |
+| double-click | zoom in 4× |
+| click | cursor A (snaps to edges) |
+| Shift + click, right-click | cursor B |
+| click / drag in overview | jump |
+
+---
+
+## HTTP / WebSocket API
+
+Everything the UI does goes through this API, so it can be scripted (`curl`, Python).
+All bodies are JSON.
+
+### Device control
+
+| Method & path | Body | Effect |
+|---------------|------|--------|
+| `GET /api/status` | | state, identity, settings, statistics |
+| `POST /api/connect` | `{"allow_atk": true}` | (re)connect and boot |
+| `POST /api/disconnect` | | release the device |
+| `POST /api/capture` | | one capture |
+| `POST /api/start` / `POST /api/stop` | | continuous capture |
+| `POST /api/settings` | any of `rearm`, `keep`, `keep_channels`, `stop_after`, `stop_on_activity`, `max_captures`, `urbs` | update settings |
+| `POST /api/record` | `{"on": true, "names": [...]}` | start / stop recording |
+
+### Data
+
+| Method & path | Parameters | Returns |
+|---------------|------------|---------|
+| `GET /api/captures` | | list of capture metadata (`id`, `seq`, `t`, `dur`, `gap_ms`, `edges[16]`, `l0[16]`, `high[16]`, `session`) |
+| `DELETE /api/captures` | | clear memory |
+| `GET /api/captures/{id}/wave` | `start`, `end`, `px`, `ch` (comma list) | per channel exact edges or a per-pixel summary |
+| `GET /api/captures/{id}/measure` | `ch`, `t` | level, pulse width, period, duty around sample `t` |
+| `POST /api/captures/{id}/decode` | `{"decoders": [...]}` | annotations (see [python-library.md](python-library.md#decoders)) |
+| `POST /api/export` | `{"fmt": "sr"\|"vcd"\|"csv", "ids": [..] \| "all", "names": [...], "decoders": [...]}` | file download |
+| `GET /api/recordings` | | saved sessions |
+| `POST /api/recordings/load` | `{"name": "20261126-233904"}` | load a session into memory |
+
+Example — take a capture and print decoded UART:
+
+```bash
+curl -s -X POST localhost:8080/api/capture; sleep 1.5
+ID=$(curl -s localhost:8080/api/captures | python3 -c 'import sys,json; print(json.load(sys.stdin)[-1]["id"])')
+curl -s -X POST localhost:8080/api/captures/$ID/decode -H 'Content-Type: application/json' \
+  -d '{"decoders":[{"type":"uart","name":"UART","ch":{"rx":1},"baud":115200}]}' \
+  | python3 -c 'import sys,json; print("".join(a["text"] for a in json.load(sys.stdin)["ann"]))'
+```
+
+### WebSocket `/ws`
+
+Server → client events (JSON):
+
+| `type` | Payload |
+|--------|---------|
+| `hello` | `status`, `captures`, recent `log` — sent on connect |
+| `status` | device state, settings, statistics |
+| `capture` | `cap` (metadata), `dropped` (ids evicted from memory), `stats`, `rec_count` |
+| `skipped` | a capture discarded by the software trigger |
+| `log` | `level`, `text`, `t` |
+| `cleared` / `reload` | memory cleared / a recording was loaded (`captures`) |
+
+---
+
+## Architecture
+
+![Software architecture](images/architecture.svg)
+
+* **`atk_server.py`** (aiohttp). A **worker thread** owns the USB device and runs commands
+  from a queue (connect, capture, start/stop, settings, record); in continuous mode it
+  captures in a loop. Each capture is converted to 16 edge lists (~50 ms) and stored in a
+  ring buffer. Heavy requests (waveform summaries, decoding, exports) run in a thread pool.
+  Events reach browsers over the WebSocket.
+* **`web/`** — `index.html`, `style.css`, `app.js`. The waveform is drawn on a `<canvas>`
+  from cached summaries; the client fetches a range three times wider than the view so
+  panning is instant.
+* **`atk_driver.py` / `atk_analysis.py`** — see [python-library.md](python-library.md).
+
+---
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---------|-----|
+| Status **error: analyzer 1a86:ffcc not found** | plug in the analyzer; check the udev rule; press **Connect** |
+| **connect failed: no identity response** and ATK-Logic doesn't open | the server needs a graphical session (`DISPLAY`) to run the vendor init after a power-up |
+| Device busy / can't claim interface | another program owns it — close ATK-Logic, `atk_record.py`, `stream.py` or a second server |
+| Log shows `capture failed: incomplete capture` | usually USB bandwidth — avoid other busy devices on the same USB controller; the next capture is unaffected |
+| Status pill says **server offline** | the server stopped; the page reconnects automatically when it's back |
+| Decoder shows nothing | check the channel assignment and baud rate; zoom in — decoded boxes only get labels when wide enough |

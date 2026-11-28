@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ATK Logic</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%234f8cff'/%3E%3Cpath d='M5 21h5v-10h5v10h4v-6h4v6h4' stroke='white' stroke-width='2.6' fill='none' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect width="32" height="32" rx="7" fill="var(--accent)"/><path d="M5 21h5v-10h5v10h4v-6h4v6h4" stroke="#fff" stroke-width="2.6" fill="none" stroke-linejoin="round"/></svg>
+    <div><b>ATK Logic</b><small>DL16 Plus</small></div>
+  </div>
+
+  <div class="devpill" id="devPill" title="Analyzer status">
+    <span class="dot"></span><span id="devText">offline</span>
+  </div>
+
+  <div class="group">
+    <button id="btnConnect" class="ghost" title="Connect / re-initialise the analyzer">Connect</button>
+    <button id="btnCapture" class="primary" title="Single capture (Space)">
+      <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/></svg>Capture</button>
+    <button id="btnRun" title="Continuous capture (R)">
+      <svg viewBox="0 0 16 16" class="i-play"><path d="M4 2.5v11l9-5.5z"/></svg>
+      <svg viewBox="0 0 16 16" class="i-stop"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>
+      <span>Run</span></button>
+    <button id="btnRecord" title="Record every capture to disk (recordings/)">
+      <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.5"/></svg><span>Rec</span></button>
+  </div>
+
+  <div class="fixed" title="Sample rate and depth are fixed until the command checksum is solved">
+    <span>20 MS/s</span><span>10 M samples</span><span>500 ms</span>
+  </div>
+
+  <div class="runstats" id="runStats"></div>
+
+  <div class="group right">
+    <div class="menu">
+      <button id="btnExport" class="ghost">Export ▾</button>
+      <div class="menu-pop" id="exportMenu">
+        <div class="menu-h">Current capture</div>
+        <button data-exp="sr" data-scope="cur">sigrok session (.sr) — PulseView</button>
+        <button data-exp="vcd" data-scope="cur">Value change dump (.vcd)</button>
+        <button data-exp="csv" data-scope="cur">Decoded data (.csv)</button>
+        <div class="menu-h">All captures in memory</div>
+        <button data-exp="vcd" data-scope="all">.vcd with real timing (gaps kept)</button>
+        <button data-exp="sr" data-scope="all">.sr concatenated</button>
+        <button data-exp="csv" data-scope="all">Decoded data (.csv)</button>
+        <div class="menu-h">Console</div>
+        <button id="expConsole">Console text (.txt)</button>
+      </div>
+    </div>
+    <button id="btnRecordings" class="ghost" title="Open a saved recording">Recordings</button>
+    <button id="btnSettings" class="icon" title="Settings">
+      <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm7.4-2.5a7.5 7.5 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.5 7.5 0 0 0 0 2l-2 1.6 2 3.4 2.4-1c.5.4 1.1.8 1.7 1l.4 2.5h4l.4-2.5c.6-.2 1.2-.6 1.7-1l2.4 1 2-3.4z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+    </button>
+    <button id="btnTheme" class="icon" title="Toggle light / dark (T)">
+      <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z" fill="currentColor"/></svg>
+    </button>
+  </div>
+</header>
+
+<main class="layout">
+  <aside class="sidebar" id="sidebar">
+    <section class="panel">
+      <div class="panel-h"><span>Channels</span>
+        <div class="panel-tools">
+          <button class="mini" id="chAll" title="Show all">all</button>
+          <button class="mini" id="chActive" title="Show only channels with activity">active</button>
+        </div>
+      </div>
+      <div id="chanList" class="chanlist"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-h"><span>Decoders</span>
+        <div class="panel-tools"><button class="mini" id="decAdd">+ add</button></div>
+      </div>
+      <div id="decList" class="declist"></div>
+    </section>
+
+    <section class="panel grow">
+      <div class="panel-h"><span>Captures <em id="capCount"></em></span>
+        <div class="panel-tools">
+          <label class="chk" title="Always show the newest capture"><input type="checkbox" id="follow" checked> follow</label>
+          <button class="mini" id="capClear" title="Clear captures from memory">clear</button>
+        </div>
+      </div>
+      <div id="capList" class="caplist"></div>
+    </section>
+  </aside>
+
+  <div class="sb-resize" id="sbResize"></div>
+
+  <section class="center">
+    <div class="viewbar">
+      <div class="vb-title" id="vbTitle">No capture yet — press <kbd>Space</kbd> to capture</div>
+      <div class="vb-tools">
+        <div class="search">
+          <input id="search" placeholder="Search decoded data…" spellcheck="false">
+          <button class="mini" id="searchPrev" title="Previous match">‹</button>
+          <button class="mini" id="searchNext" title="Next match">›</button>
+          <span id="searchInfo"></span>
+        </div>
+        <button class="mini" id="zoomOut" title="Zoom out (-)">−</button>
+        <button class="mini" id="zoomIn" title="Zoom in (+)">+</button>
+        <button class="mini" id="zoomFit" title="Fit (F)">fit</button>
+        <button class="mini" id="zoomAct" title="Zoom to activity (A)">activity</button>
+      </div>
+    </div>
+
+    <div class="wavewrap" id="waveWrap">
+      <canvas id="wave"></canvas>
+      <div class="tooltip" id="tooltip"></div>
+      <div class="empty" id="empty">
+        <div class="empty-card">
+          <h2>Ready when you are</h2>
+          <p>Connect the analyzer, then take a <b>single capture</b> or start a <b>continuous run</b>.</p>
+          <div class="kbdrow"><kbd>Space</kbd> capture <kbd>R</kbd> run/stop <kbd>F</kbd> fit <kbd>wheel</kbd> zoom <kbd>drag</kbd> pan <kbd>click</kbd> cursor A <kbd>shift+click</kbd> cursor B</div>
+        </div>
+      </div>
+    </div>
+    <canvas id="overview" class="overview" title="Overview — click or drag to navigate"></canvas>
+
+    <div class="bp-resize" id="bpResize"></div>
+    <div class="bottom" id="bottom">
+      <div class="tabs">
+        <button class="tab active" data-tab="console">Console</button>
+        <button class="tab" data-tab="ann">Annotations</button>
+        <button class="tab" data-tab="log">Log <span class="badge" id="logBadge"></span></button>
+        <div class="tab-tools" data-for="console">
+          <label class="chk"><input type="checkbox" id="conLive" checked> live</label>
+          <label class="chk"><input type="checkbox" id="conTs" checked> timestamps</label>
+          <label class="chk"><input type="checkbox" id="conSep"> capture separators</label>
+          <select id="conFmt" class="mini"><option value="text">text</option><option value="hex">hex</option></select>
+          <button class="mini" id="conReplay" title="Decode every capture in memory into the console">from memory</button>
+          <button class="mini" id="conClear">clear</button>
+        </div>
+        <div class="tab-tools" data-for="ann" hidden>
+          <input id="annFilter" class="mini" placeholder="filter…">
+          <span id="annCount" class="muted"></span>
+        </div>
+        <div class="tab-tools" data-for="log" hidden>
+          <button class="mini" id="logClear">clear</button>
+        </div>
+      </div>
+      <div class="tabpane active" id="pane-console"><pre id="console" class="console"></pre></div>
+      <div class="tabpane" id="pane-ann"><div class="anntable" id="annTable"></div></div>
+      <div class="tabpane" id="pane-log"><div id="log" class="log"></div></div>
+    </div>
+  </section>
+</main>
+
+<footer class="statusbar">
+  <span id="sbCursor">—</span>
+  <span id="sbA" class="cur-a"></span>
+  <span id="sbB" class="cur-b"></span>
+  <span id="sbDelta"></span>
+  <span class="sp"></span>
+  <span id="sbZoom"></span>
+  <span id="sbConn" class="muted"></span>
+</footer>
+
+<!-- Settings -->
+<dialog id="dlgSettings" class="dlg">
+  <form method="dialog">
+    <h3>Settings</h3>
+    <div class="grid2">
+      <fieldset>
+        <legend>Acquisition</legend>
+        <label>Re-arm mode
+          <select id="setRearm">
+            <option value="fast">fast — STOP only (~0.65 s/capture)</option>
+            <option value="full">full — vendor sequence (~3.5 s/capture)</option>
+          </select></label>
+        <label>Keep captures
+          <select id="setKeep">
+            <option value="all">all</option>
+            <option value="activity">only with activity (software trigger)</option>
+          </select></label>
+        <label>Trigger channels <input id="setKeepCh" placeholder="e.g. 1,2 — empty = any"></label>
+        <label class="chk"><input type="checkbox" id="setStopAct"> stop continuous run on activity</label>
+        <label>Stop after N captures <input id="setStopAfter" type="number" min="0" placeholder="0 = never"></label>
+        <label>Captures kept in memory <input id="setMax" type="number" min="5" max="5000"></label>
+      </fieldset>
+      <fieldset>
+        <legend>Appearance</legend>
+        <label>Theme
+          <select id="setTheme"><option value="dark">dark</option><option value="light">light</option><option value="system">system</option></select></label>
+        <label>Accent
+          <div class="swatches" id="accentSwatches"></div></label>
+        <label>Row height
+          <select id="setRowH"><option value="22">compact</option><option value="30">normal</option><option value="42">large</option></select></label>
+        <label class="chk"><input type="checkbox" id="setFill" checked> shade high level</label>
+        <label class="chk"><input type="checkbox" id="setGrid" checked> grid lines</label>
+      </fieldset>
+    </div>
+    <p class="muted small">Sample rate (20 MS/s) and depth (10 M samples = 500 ms) are fixed: changing them needs the device's command checksum, which isn't solved yet.</p>
+    <div class="dlg-actions"><button value="ok" class="primary">Done</button></div>
+  </form>
+</dialog>
+
+<!-- Decoder editor -->
+<dialog id="dlgDecoder" class="dlg">
+  <form method="dialog" id="decForm">
+    <h3 id="decTitle">Add decoder</h3>
+    <div class="grid2">
+      <label>Protocol
+        <select id="decType"><option value="uart">UART</option><option value="spi">SPI</option><option value="i2c">I²C</option></select></label>
+      <label>Name <input id="decName" placeholder="UART"></label>
+    </div>
+    <div id="decFields" class="grid2"></div>
+    <div class="dlg-actions">
+      <button value="delete" id="decDelete" class="danger ghost">Delete</button>
+      <span class="sp"></span>
+      <button value="cancel" class="ghost">Cancel</button>
+      <button value="save" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Recordings -->
+<dialog id="dlgRec" class="dlg">
+  <form method="dialog">
+    <h3>Recordings</h3>
+    <p class="muted small">Sessions saved with <b>Rec</b> (folder <code>recordings/</code>). Loading replaces the captures in memory.</p>
+    <div id="recList" class="reclist"></div>
+    <div class="dlg-actions"><button value="ok" class="ghost">Close</button></div>
+  </form>
+</dialog>
+
+<div class="toasts" id="toasts"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

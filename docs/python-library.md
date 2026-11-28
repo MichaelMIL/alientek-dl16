@@ -1,0 +1,287 @@
+# Python library
+
+Three modules make up the reusable part of the project:
+
+| Module | What it does |
+|--------|--------------|
+| [`atk_driver.py`](../atk_driver.py) | Talks to the analyzer: power-up init, boot, capture, re-arm. One `libusb1` handle, async streaming. |
+| [`atk_analysis.py`](../atk_analysis.py) | Works on captured data: edge lists, waveform summaries, measurements, UART/SPI/I²C decoders, `.sr` / `.vcd` / `.csv` export. No USB dependency. |
+| [`boot.py`](../boot.py) | The protocol constants: every command payload (verbatim from vendor traces) and response parsers. Also runnable as a standalone boot test. |
+
+Plus two command-line tools: [`atk_record.py`](#atk_recordpy--headless-recorder) and the
+web app's server ([web-app.md](web-app.md)).
+
+![Software architecture](images/architecture.svg)
+
+---
+
+## Installation
+
+```bash
+cd alientek
+python3 -m venv myenv
+source myenv/bin/activate
+pip install -r requirements.txt
+```
+
+* **libusb** must be installed (`sudo apt install libusb-1.0-0`, usually already present).
+* Install the **udev rule** from [protocol.md §1](protocol.md#1-usb-identity) so no root is
+  needed.
+* The vendor app must be installed at `/opt/apps/atk-logic/` — the driver launches it once
+  after each power-up to initialise the FPGA (it needs a graphical session for that).
+* Only **one process** can own the analyzer at a time: stop the web server before running
+  scripts, and vice versa.
+
+---
+
+## Quick start
+
+```python
+from atk_driver import ATK
+import atk_analysis as A
+
+with ATK() as dev:
+    dev.init()                  # boots; runs ATK-Logic once if the device was power-cycled
+    cap = dev.capture()         # 10 M samples per channel, 20 MS/s, 500 ms
+
+sigs = A.signals_from_packed(cap.packed)          # 16 × Signal (edge lists)
+for ch, s in enumerate(sigs):
+    if s.nedges:
+        print(f"CH{ch + 1:02d}: {s.nedges} edges, high {s.high_fraction():.1%}")
+
+for a in A.decode_uart(sigs[1], cap.rate, baud=115200):
+    print(a["text"], end="")    # → hello world\r\n
+```
+
+Continuous capture is just a loop — each `capture()` re-arms the device:
+
+```python
+with ATK(verbose=False) as dev:
+    dev.init()
+    while True:
+        cap = dev.capture()                       # ≈ 0.65 s per iteration
+        sigs = A.signals_from_packed(cap.packed)
+        text = "".join(a["text"] for a in A.decode_uart(sigs[1], cap.rate, 115200))
+        print(cap.t_start, text)
+```
+
+---
+
+## `atk_driver` reference
+
+### Constants
+
+| Name | Value | Meaning |
+|------|-------|---------|
+| `VID`, `PID` | `0x1a86`, `0xffcc` | USB IDs |
+| `SAMPLE_RATE` | `20_000_000` | samples per second per channel |
+| `DEPTH` | `10_000_000` | samples per channel per capture (500 ms) |
+| `NCH` | `16` | channels |
+| `DATA_FRAMES` | `9856` | data frames in a complete capture |
+| `XFER` | `16384` | bytes per bulk IN transfer |
+
+### `class ATK(n_urbs=32, verbose=True, rearm="fast", cfg1=True, drain_ms=30)`
+
+| Parameter | Meaning |
+|-----------|---------|
+| `n_urbs` | number of async 16 KB IN transfers kept queued while streaming |
+| `verbose` | print each command sent |
+| `rearm` | `"fast"` — after a capture only send STOP (~0.65 s/capture). `"full"` — replay the vendor's re-arm sequence (~3.5 s/capture) |
+| `cfg1` | send `CMD_CFG_1` before each capture, like the vendor app |
+| `drain_ms` | read timeout used while draining responses |
+
+Use it as a context manager (`with ATK() as dev:`) or call `open()` / `close()`.
+`close()` sends STOP if a capture is in progress.
+
+| Method | Description |
+|--------|-------------|
+| `open()` | Find the device, detach any kernel driver, claim interface 0. Raises `ATKError` if not found. |
+| `boot()` | Probe → identity → CFG → FPGA → parameters → START. Handles the "already armed" case. Sets `dev.identity`. Raises `ATKError` if the device does not answer. |
+| `init(allow_atk=True)` | `boot()`, and if the device does not answer, run the vendor-app init (`run_atk_init()`) and boot again. |
+| `capture(timeout=5.0, rearm=None, cfg1=None, drain_ms=None) → Capture` | One complete capture, then return the device to idle. Raises `ATKError("incomplete capture …")` if fewer than 9 856 data frames arrived — the device is still re-armed and usable. |
+
+Attributes: `identity` (dict: `revision`, `fw_major`, `fw_minor`, …), `state`
+(`"closed"`, `"open"`, `"idle"`, `"capturing"`).
+
+### `class Capture`
+
+| Member | Description |
+|--------|-------------|
+| `raw` | the raw stream bytes (~22 MB) |
+| `t_start` | host wall-clock time (`time.time()`) when the trigger command was sent |
+| `rate` | sample rate (20 000 000) |
+| `packed` | list of 16 `uint8` arrays — 1-bit samples, LSB first, 1 250 000 bytes each (parsed lazily) |
+| `nsamples` | samples per channel |
+| `bits(ch) → ndarray` | unpacked samples (0/1, `uint8`) for one channel |
+| `samples16() → ndarray` | `uint16` per sample, bit *n* = channel *n* (sigrok layout) |
+
+### Functions
+
+| Function | Description |
+|----------|-------------|
+| `split_channels(raw) → list[ndarray]` | Parse a raw stream into 16 packed bit arrays (see [protocol.md §7](protocol.md#7-stream-format)). |
+| `frames_words(raw) → ndarray` | `(nframes, 2048)` de-interleaved frame bytes. |
+| `run_atk_init(timeout=30)` | Start ATK-Logic, wait for `设备连接成功`, SIGKILL it. |
+| `ATKError` | Raised for protocol-level failures. |
+
+---
+
+## `atk_analysis` reference
+
+### Signals as edge lists
+
+A channel is stored as a `Signal`: its initial level `l0`, a sorted `int32` array `e` of
+sample indices where the level toggles (sample `e[i]` is the first one with the new level),
+and the length `n`. This is lossless, tiny for real-world signals (the `hello world` channel
+is 78 edges instead of 1.25 MB) and makes measurements and decoders fast.
+
+```python
+l0, edges = A.packed_edges(packed_bytes)     # LSB-first packed bits → edge list
+sig = A.Signal(l0, edges, n)
+sigs = A.signals_from_packed(cap.packed)     # all 16 channels
+```
+
+| `Signal` member | Description |
+|-----------------|-------------|
+| `nedges` | number of transitions |
+| `level_at(t)` | level(s) at sample index / array of indices |
+| `after_edge_levels()` | level right after each edge |
+| `to_bits()` | back to a full 0/1 array |
+| `high_fraction()` | fraction of time high |
+| `wave(start, end, px)` | view summary: `{"l0", "e": [...]}` exact edges if ≤ 2·px, else `{"l0", "b": "0120…"}` one char per pixel (`2` = mixed) |
+| `measure(t)` | around sample `t`: `level`, `prev`/`next` edge, `width`, `period`, `duty` |
+
+### Decoders
+
+All decoders return a list of **annotation** dicts:
+
+```python
+{"s": 4788442, "e": 4790178,      # start / end sample (start bit … end of stop bit)
+ "row": "UART",                    # display row
+ "val": 104, "text": "h",          # value and formatted text
+ "kind": "data",                   # "data" | "ctrl" (start/stop) | "err"
+ "err": "frame"}                   # only on errors: "parity", "frame", …
+```
+
+```python
+A.decode_uart(sig, rate, baud=115200, data_bits=8, parity="none",   # "even" | "odd"
+              stop_bits=1, invert=False, msb_first=False,
+              fmt="ascii", row="UART")                                # fmt: ascii | hex | dec | bin
+
+A.decode_spi(clk, mosi, miso, cs, cpol=0, cpha=0, bits=8, msb_first=True,
+             cs_active_low=True, fmt="hex", row="SPI")                # mosi/miso/cs may be None
+
+A.decode_i2c(scl, sda, fmt="hex", row="I2C")    # S / Sr / P, "W 50" address, data, NACK
+```
+
+`run_decoders(signals, rate, decoders)` runs a list of decoder configs (the format the web
+app sends) and returns all annotations sorted by time. Rows are named after the decoder:
+`"<name> RX"` / `"<name> TX"` for UART, `"<name> MOSI"` / `"<name> MISO"` for SPI, `"<name>"`
+for I²C. Channels are 0-based here (`1` = CH02):
+
+```python
+A.run_decoders(sigs, 20e6, [
+    {"type": "uart", "name": "GPS", "ch": {"rx": 1}, "baud": 9600},
+    {"type": "spi",  "name": "FLASH", "ch": {"clk": 4, "mosi": 5, "miso": 6, "cs": 7}, "cpol": 0, "cpha": 0},
+    {"type": "i2c",  "name": "IMU", "ch": {"scl": 8, "sda": 9}},
+])
+```
+
+All three decoders are tested on synthetic signals (8E1 UART, inverted UART, SPI mode 0,
+I²C with ACK/NACK), and UART on real captures.
+
+### Exporters
+
+`captures` is a list of objects with `.t` (wall-clock start) and `.signals` (16 `Signal`s);
+`names` is the list of 16 channel names.
+
+| Function | Output |
+|----------|--------|
+| `export_sr(captures, names, rate) → bytes` | sigrok session (zip): opens in **PulseView** with sample rate and channel names. Several captures are concatenated (gaps dropped). |
+| `export_vcd(captures, names, rate) → bytes` | Value Change Dump, 10 ns timescale. Captures are placed at their real wall-clock offsets, so **gaps are preserved**. |
+| `export_csv(rows) → bytes` | decoded data, rows of `(capture, wall_time, sample, time_s, decoder, text, value, kind)` |
+
+---
+
+## File formats
+
+### Recordings (`recordings/<YYYYmmdd-HHMMSS>/`)
+
+Written by the web app's **Rec** button and by `atk_record.py`, read by the web app's
+**Recordings** dialog.
+
+* `session.json` — `{"started": <epoch>, "rate": 20000000, "depth": 10000000, "names": [...]}`
+* `cap_NNNNNN.npz` — one per capture (`numpy.savez_compressed`):
+
+| Array | Shape | Meaning |
+|-------|-------|---------|
+| `l0` | (16,) uint8 | initial level per channel |
+| `n` | (16,) int64 | samples per channel |
+| `t` | (1,) float | wall-clock start time |
+| `e0` … `e15` | (k,) int32 | edge indices per channel |
+
+A typical 500 ms capture is ~3.6 KB on disk (vs 20 MB raw).
+
+```python
+from atk_server import load_capture_file
+t, sigs = load_capture_file("recordings/20261126-233904/cap_000001.npz")
+```
+
+### Raw stream dumps (`*.bin`)
+
+`stream.py --out file.bin` writes the raw stream; `atk_driver.split_channels()` or
+`decode.py` parse it.
+
+---
+
+## `atk_record.py` — headless recorder
+
+Records back-to-back captures without a browser, saves them as a recording, and can print
+decoded UART text live.
+
+```bash
+python3 atk_record.py                                  # record until Ctrl+C
+python3 atk_record.py --captures 100                   # stop after 100 captures
+python3 atk_record.py --minutes 10 --uart 2:115200     # print CH02 UART while recording
+python3 atk_record.py --activity-only --no-save --uart 2:115200   # live serial monitor
+```
+
+| Option | Meaning |
+|--------|---------|
+| `--captures N` | stop after N captures |
+| `--minutes M` | stop after M minutes |
+| `--uart CH:BAUD` | decode UART on channel CH (1–16) and print lines (repeatable) |
+| `--activity-only` | discard captures without any edges |
+| `--no-save` | don't write to `recordings/` |
+| `--rearm fast\|full` | re-arm mode |
+
+Example output with the D1 mini test signal:
+
+```
+recording to recordings/20261126-233904
+analyzer ready — Ctrl+C to stop
+23:39:07.951  hello world
+23:39:08.451  hello world
+23:39:08.951  hello world
+23:39:09.952  hello world
+…
+8 captures in 5.5s (72% coverage), 8 saved, 0 skipped
+```
+
+(The missing 23:39:09.451 line fell into a gap between captures.)
+
+---
+
+## Other scripts
+
+| Script | Status | Purpose |
+|--------|--------|---------|
+| `boot.py` | current (constants) | `python3 boot.py [--no-wait]` — standalone boot test with verbose packet logging |
+| `stream.py` | superseded | one-shot capture to a `.bin` (`--seconds`, `--urbs`, `--out`) |
+| `decode.py` | superseded | `.bin` → per-channel stats, UART decode, `--vcd`, `--sr` |
+| `capture.py` | superseded | first end-to-end attempt (pyusb, synchronous) |
+| `usb_connect.py`, `start_seq.py`, `get_chunk.py`, `test_endpoints.py`, `diag.py` | early experiments | connection tests, command replay, libusb diagnostics |
+| `pcap_to_json.py`, `pcap_fields.py`, `pcap_dump.py` | tooling | export Wireshark captures to JSON / TSV / hex |
+| `docs/tools/make_diagrams.py` | docs | regenerate the SVG diagrams in `docs/images/` |
+| `docs/tools/screenshots.py` | docs | regenerate the web-app screenshots (headless Chrome) |
+| `docs/tools/xwd2png.py` | docs | convert an `xwd` window dump to PNG |

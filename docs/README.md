@@ -1,0 +1,45 @@
+# Documentation
+
+| Document | Contents |
+|----------|----------|
+| [reverse-engineering.md](reverse-engineering.md) | **How the USB protocol was reverse-engineered** — tools, every phase, dead ends, timeline, open problems |
+| [protocol.md](protocol.md) | Protocol reference — endpoints, every command byte-for-byte, responses, boot and capture sequences, stream and sample format |
+| [python-library.md](python-library.md) | `atk_driver` / `atk_analysis` API, file formats, `atk_record.py` CLI, other scripts |
+| [web-app.md](web-app.md) | The **ATK Logic** web app — usage guide with screenshots, keyboard shortcuts, HTTP/WebSocket API, architecture |
+| [hardware.md](hardware.md) | The DL16 Plus (photos, specs, pinout) and the D1 mini test-signal rig (wiring, firmware, flashing) |
+
+## Images
+
+| Image | Shows |
+|-------|-------|
+| [device_top.png](images/device_top.png), [device_usb_side.png](images/device_usb_side.png), [device_header.png](images/device_header.png) | the analyzer (vendor product photos) |
+| [wiring.svg](images/wiring.svg) | D1 mini → analyzer wiring |
+| [architecture.svg](images/architecture.svg) | software components |
+| [capture_sequence.svg](images/capture_sequence.svg) | boot + capture message sequence |
+| [command_layout.svg](images/command_layout.svg) | 2048-byte command structure |
+| [stream_frame.svg](images/stream_frame.svg) | capture stream / frame format |
+| [reader_comparison.svg](images/reader_comparison.svg) | why async USB reads are needed |
+| [uart_hello.svg](images/uart_hello.svg) | a real capture decoded bit by bit |
+| [pulseview_sr.png](images/pulseview_sr.png) | an exported capture in PulseView |
+| `webapp_*.png` | web app screenshots |
+
+### Regenerating images
+
+```bash
+source myenv/bin/activate
+
+# diagrams (the UART figure is drawn from capture_hello.bin / recordings/)
+python3 docs/tools/make_diagrams.py
+
+# web-app screenshots: start a server with captures in memory, then
+python3 atk_server.py --port 8090 --no-connect &
+python3 docs/tools/screenshots.py --url http://127.0.0.1:8090 --recording 20261126-233904
+# (with the analyzer attached, drop --no-connect so the status shows "ready")
+
+# a window screenshot (e.g. PulseView)
+xwininfo -root -tree | grep -i pulseview          # find the window id
+xwd -id 0x3000014 -silent | python3 docs/tools/xwd2png.py docs/images/pulseview_sr.png
+```
+
+`screenshots.py` drives headless Google Chrome through the DevTools protocol;
+`xwd2png.py` converts X11 window dumps without needing ImageMagick or Pillow.

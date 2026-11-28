@@ -1,0 +1,375 @@
+"""
+atk_analysis.py — signal processing for ATK captures.
+
+A channel is stored as an edge list (`Signal`): initial level + sorted sample indices
+where the level toggles. That is lossless, tiny for typical signals, and makes
+waveform summaries, measurements and decoders cheap.
+
+  * packed_edges()      packed LSB-first bits → (l0, edges)
+  * Signal.wave()       per-pixel summary or exact edges for a view range
+  * decode_uart/spi/i2c protocol decoders → annotation dicts
+  * export_sr/vcd/csv   file exporters (single capture or a whole session)
+"""
+from __future__ import annotations
+
+import io, zipfile
+import numpy as np
+
+SAMPLE_RATE = 20_000_000
+NCH = 16
+
+
+# ---------------------------------------------------------------------------
+# Edges
+# ---------------------------------------------------------------------------
+
+def packed_edges(p: np.ndarray) -> tuple[int, np.ndarray]:
+    """p: uint8 packed samples, LSB = earliest. Returns (initial level, edges int32).
+    An edge at index i means sample i is the first sample with the new level."""
+    p = np.asarray(p, dtype=np.uint8)
+    if len(p) == 0:
+        return 0, np.zeros(0, np.int32)
+    l0 = int(p[0] & 1)
+    # transitions between bytes: last bit (bit7) of byte i vs first bit (bit0) of byte i+1
+    bnd = (np.nonzero((p[1:] & 1) != (p[:-1] >> 7))[0] + 1).astype(np.int64) * 8
+    # transitions inside a byte: bit k != bit k+1  (k = 0..6)
+    x = (p ^ (p >> 1)) & 0x7F
+    idx = np.nonzero(x)[0]
+    if len(idx):
+        bits = np.unpackbits(x[idx][:, None], axis=1, bitorder="little")[:, :7]
+        r, k = np.nonzero(bits)
+        inner = idx[r].astype(np.int64) * 8 + k + 1
+        e = np.concatenate([bnd, inner])
+        e.sort()
+    else:
+        e = bnd
+    return l0, e.astype(np.int32)
+
+
+class Signal:
+    __slots__ = ("l0", "e", "n")
+
+    def __init__(self, l0: int, e: np.ndarray, n: int):
+        self.l0, self.e, self.n = int(l0), np.asarray(e, np.int32), int(n)
+
+    @property
+    def nedges(self) -> int:
+        return len(self.e)
+
+    def level_at(self, t) -> np.ndarray:
+        t = np.asarray(t)
+        return (self.l0 ^ (np.searchsorted(self.e, t, side="right") & 1)).astype(np.uint8)
+
+    def after_edge_levels(self) -> np.ndarray:
+        """Level right after each edge."""
+        return (self.l0 ^ ((np.arange(len(self.e)) + 1) & 1)).astype(np.uint8)
+
+    def to_bits(self) -> np.ndarray:
+        d = np.zeros(self.n, np.uint8)
+        d[self.e] = 1
+        return (np.cumsum(d, dtype=np.uint32) & 1).astype(np.uint8) ^ self.l0
+
+    def high_fraction(self) -> float:
+        if not len(self.e):
+            return float(self.l0)
+        b = np.concatenate(([0], self.e, [self.n])).astype(np.int64)
+        seg = np.diff(b)
+        lv = self.l0 ^ (np.arange(len(seg)) & 1)
+        return float(seg[lv == 1].sum() / self.n)
+
+    def wave(self, start: int, end: int, px: int) -> dict:
+        """Exact edges if few, else a per-pixel string of '0'/'1'/'2'(=mixed)."""
+        start, end = max(0, int(start)), min(self.n, int(end))
+        lo = int(np.searchsorted(self.e, start, side="right"))
+        hi = int(np.searchsorted(self.e, end, side="left"))
+        l0 = int(self.l0 ^ (lo & 1))
+        if hi - lo <= px * 2:
+            return {"l0": l0, "e": self.e[lo:hi].tolist()}
+        bounds = np.linspace(start, end, px + 1)
+        cnt = np.searchsorted(self.e, bounds, side="right")
+        n_in = np.diff(cnt)
+        lvl = self.l0 ^ (cnt[:-1] & 1)
+        b = np.where(n_in > 0, 2, lvl).astype(np.uint8) + 48
+        return {"l0": l0, "b": b.tobytes().decode()}
+
+    def measure(self, t: int) -> dict:
+        """Pulse / period / duty around sample t."""
+        i = int(np.searchsorted(self.e, t, side="right"))  # edges ≤ t
+        lvl = int(self.l0 ^ (i & 1))
+        prev = int(self.e[i - 1]) if i > 0 else None
+        nxt = int(self.e[i]) if i < len(self.e) else None
+        nxt2 = int(self.e[i + 1]) if i + 1 < len(self.e) else None
+        prev2 = int(self.e[i - 2]) if i > 1 else None
+        out = {"level": lvl, "prev": prev, "next": nxt}
+        if prev is not None and nxt is not None:
+            out["width"] = nxt - prev
+            # full period: this pulse + adjacent opposite pulse
+            if nxt2 is not None:
+                out["period"] = nxt2 - prev
+                hi = (nxt - prev) if lvl else (nxt2 - nxt)
+                out["duty"] = hi / (nxt2 - prev)
+            elif prev2 is not None:
+                out["period"] = nxt - prev2
+        return out
+
+
+def signals_from_packed(packed: list[np.ndarray]) -> list[Signal]:
+    out = []
+    for p in packed:
+        l0, e = packed_edges(p)
+        out.append(Signal(l0, e, len(p) * 8))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Decoders → annotations {s, e, row, text, val, kind}
+#   kind: "data" | "ctrl" | "err"
+# ---------------------------------------------------------------------------
+
+def _fmt(v: int, fmt: str, bits: int = 8) -> str:
+    if fmt == "hex":
+        return f"{v:0{(bits + 3) // 4}X}"
+    if fmt == "dec":
+        return str(v)
+    if fmt == "bin":
+        return f"{v:0{bits}b}"
+    # ascii
+    if v == 0x0A:
+        return "\\n"
+    if v == 0x0D:
+        return "\\r"
+    if v == 0x09:
+        return "\\t"
+    if 0x20 <= v < 0x7F:
+        return chr(v)
+    return f"{v:02X}"
+
+
+def decode_uart(sig: Signal, rate: float, baud: int = 115200, data_bits: int = 8,
+                parity: str = "none", stop_bits: float = 1, invert: bool = False,
+                msb_first: bool = False, fmt: str = "ascii", row: str = "UART") -> list[dict]:
+    spb = rate / baud
+    idle = 0 if invert else 1
+    if not len(sig.e):
+        return []
+    after = sig.after_edge_levels()
+    cand = sig.e[after != idle].astype(np.int64)
+    npar = 0 if parity == "none" else 1
+    nbits = data_bits + npar
+    offs = (np.arange(1, 1 + nbits) + 0.5) * spb          # centres of data(+parity) bits
+    stop_off = (1 + nbits + 0.5) * spb
+    frame = (1 + nbits + stop_bits) * spb
+    out, next_ok = [], -1.0
+    for s in cand:
+        if s < next_ok:
+            continue
+        if s + frame > sig.n:
+            break
+        pts = np.concatenate(([s + 0.5 * spb], s + offs, [s + stop_off])).astype(np.int64)
+        lv = sig.level_at(pts)
+        if invert:
+            lv = 1 - lv
+        if lv[0] != 0:          # start bit didn't hold → glitch
+            continue
+        db = lv[1:1 + data_bits]
+        if msb_first:
+            db = db[::-1]
+        v = int(np.dot(db.astype(np.int64), 1 << np.arange(data_bits)))
+        err = []
+        if npar:
+            p = int(lv[1 + data_bits])
+            ones = int(db.sum()) + p
+            if (parity == "even" and ones % 2) or (parity == "odd" and ones % 2 == 0):
+                err.append("parity")
+        if lv[-1] != 1:
+            err.append("frame")
+        out.append({"s": int(s), "e": int(s + frame), "row": row, "val": v,
+                    "text": _fmt(v, fmt, data_bits), "kind": "err" if err else "data",
+                    **({"err": ",".join(err)} if err else {})})
+        next_ok = s + (1 + nbits + stop_bits - 0.5) * spb
+    return out
+
+
+def decode_spi(clk: Signal, mosi: Signal | None, miso: Signal | None, cs: Signal | None,
+               cpol: int = 0, cpha: int = 0, bits: int = 8, msb_first: bool = True,
+               cs_active_low: bool = True, fmt: str = "hex", row: str = "SPI") -> list[dict]:
+    if not len(clk.e):
+        return []
+    rising = (cpol ^ cpha) == 0
+    se = clk.e[clk.after_edge_levels() == (1 if rising else 0)].astype(np.int64)
+    if cs is not None:
+        act = cs.level_at(se) == (0 if cs_active_low else 1)
+        se = se[act]
+        grp = np.searchsorted(cs.e, se, side="right") if len(se) else se
+    else:
+        grp = np.zeros(len(se), np.int64)
+    if not len(se):
+        return []
+    lines = [(n, s) for n, s in (("MOSI", mosi), ("MISO", miso)) if s is not None]
+    levels = {n: s.level_at(se) for n, s in lines}
+    period = int(np.median(np.diff(se))) if len(se) > 1 else 1
+    out = []
+    # split into groups (one CS assertion each), then into words
+    cuts = np.nonzero(np.diff(grp))[0] + 1
+    starts = np.concatenate(([0], cuts))
+    ends = np.concatenate((cuts, [len(se)]))
+    w = 1 << np.arange(bits)[::-1] if msb_first else 1 << np.arange(bits)
+    for a, b in zip(starts, ends):
+        nw = (b - a) // bits
+        for k in range(nw):
+            i0, i1 = a + k * bits, a + (k + 1) * bits
+            s0, s1 = int(se[i0] - period // 2), int(se[i1 - 1] + period // 2)
+            for n, _ in lines:
+                v = int(np.dot(levels[n][i0:i1].astype(np.int64), w))
+                out.append({"s": s0, "e": s1, "row": f"{row} {n}", "val": v,
+                            "text": _fmt(v, fmt, bits), "kind": "data"})
+    return out
+
+
+def decode_i2c(scl: Signal, sda: Signal, fmt: str = "hex", row: str = "I2C") -> list[dict]:
+    if not len(scl.e) or not len(sda.e):
+        return []
+    sda_e = sda.e.astype(np.int64)
+    sda_after = sda.after_edge_levels()
+    scl_hi = scl.level_at(sda_e) == 1
+    ev = []  # (t, kind, value)
+    for t, a, h in zip(sda_e, sda_after, scl_hi):
+        if h:
+            ev.append((int(t), "S" if a == 0 else "P", 0))
+    rise = scl.e[scl.after_edge_levels() == 1].astype(np.int64)
+    vals = sda.level_at(rise)
+    ev += [(int(t), "b", int(v)) for t, v in zip(rise, vals)]
+    ev.sort(key=lambda x: (x[0], 0 if x[1] != "b" else 1))
+
+    out, bits, bstart, state, first, last_t = [], [], 0, "idle", True, 0
+    for t, kind, v in ev:
+        if kind in "SP":
+            if kind == "S":
+                out.append({"s": t, "e": t + 40, "row": row,
+                            "text": "Sr" if state != "idle" else "S", "kind": "ctrl"})
+                state, first, bits = "addr", True, []
+            else:
+                out.append({"s": t, "e": t + 40, "row": row, "text": "P", "kind": "ctrl"})
+                state, bits = "idle", []
+            continue
+        if state == "idle":
+            continue
+        if not bits:
+            bstart = t
+        bits.append(v)
+        last_t = t
+        if len(bits) == 9:
+            byte = int("".join(map(str, bits[:8])), 2)
+            ack = bits[8] == 0
+            if first:
+                addr, rw = byte >> 1, byte & 1
+                txt = f"{'R' if rw else 'W'} {addr:02X}"
+                first = False
+            else:
+                txt = _fmt(byte, fmt)
+            out.append({"s": bstart, "e": last_t, "row": row, "val": byte,
+                        "text": txt + ("" if ack else " NACK"),
+                        "kind": "data" if ack else "err"})
+            bits = []
+    return out
+
+
+def run_decoders(signals: list[Signal], rate: float, decoders: list[dict]) -> list[dict]:
+    """decoders: [{type, name?, ch:{...}, ...params}] → annotations sorted by start."""
+    out = []
+
+    def sig(i):
+        return signals[int(i)] if i is not None and i != "" and int(i) >= 0 else None
+
+    for d in decoders:
+        try:
+            t, ch, name = d.get("type"), d.get("ch", {}), d.get("name") or d.get("type", "?").upper()
+            if t == "uart":
+                for role in ("rx", "tx"):
+                    s = sig(ch.get(role))
+                    if s is not None:
+                        out += decode_uart(s, rate, int(d.get("baud", 115200)),
+                                           int(d.get("data_bits", 8)), d.get("parity", "none"),
+                                           float(d.get("stop_bits", 1)), bool(d.get("invert")),
+                                           bool(d.get("msb_first")), d.get("fmt", "ascii"),
+                                           row=f"{name} {role.upper()}")
+            elif t == "spi":
+                c = sig(ch.get("clk"))
+                if c is not None:
+                    out += decode_spi(c, sig(ch.get("mosi")), sig(ch.get("miso")), sig(ch.get("cs")),
+                                      int(d.get("cpol", 0)), int(d.get("cpha", 0)),
+                                      int(d.get("bits", 8)), d.get("order", "msb") == "msb",
+                                      d.get("cs_pol", "low") == "low", d.get("fmt", "hex"), row=name)
+            elif t == "i2c":
+                a, b = sig(ch.get("scl")), sig(ch.get("sda"))
+                if a is not None and b is not None:
+                    out += decode_i2c(a, b, d.get("fmt", "hex"), row=name)
+        except Exception as e:  # a bad decoder config must not kill the request
+            out.append({"s": 0, "e": 1, "row": d.get("name", "?"), "text": f"error: {e}",
+                        "kind": "err"})
+    out.sort(key=lambda a: a["s"])
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Export
+# ---------------------------------------------------------------------------
+
+def export_sr(captures: list, names: list[str], rate: float) -> bytes:
+    """sigrok srzip v2. Multiple captures are concatenated (gaps between them dropped)."""
+    buf = io.BytesIO()
+    rate_s = f"{rate / 1e6:g} MHz" if rate >= 1e6 else f"{rate / 1e3:g} kHz"
+    meta = ["[global]", "sigrok version=0.5.2", "", "[device 1]", "capturefile=logic-1",
+            f"total probes={NCH}", f"samplerate={rate_s}", "total analog=0"]
+    meta += [f"probe{c + 1}={names[c]}" for c in range(NCH)] + ["unitsize=2", ""]
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+        z.writestr("version", "2")
+        z.writestr("metadata", "\n".join(meta))
+        for k, cap in enumerate(captures, 1):
+            n = min(s.n for s in cap.signals)
+            s16 = np.zeros(n, dtype="<u2")
+            for c, s in enumerate(cap.signals):
+                if s.nedges or s.l0:
+                    s16 |= s.to_bits()[:n].astype("<u2") << c
+            z.writestr(f"logic-1-{k}", s16.tobytes())
+    return buf.getvalue()
+
+
+def export_vcd(captures: list, names: list[str], rate: float) -> bytes:
+    """VCD with real timing: captures are placed at their wall-clock offsets, so gaps
+    between continuous-mode captures are preserved."""
+    tick_ns = 10
+    per = int(round(1e9 / rate / tick_ns))          # VCD ticks per sample
+    ids = [chr(33 + c) for c in range(NCH)]
+    out = io.StringIO()
+    out.write(f"$comment ATK DL16 Plus, {rate / 1e6:g} MS/s, {len(captures)} capture(s) $end\n")
+    out.write(f"$timescale {tick_ns} ns $end\n$scope module atk $end\n")
+    for c in range(NCH):
+        out.write(f"$var wire 1 {ids[c]} {names[c].replace(' ', '_')} $end\n")
+    out.write("$upscope $end\n$enddefinitions $end\n")
+    t0 = captures[0].t if captures else 0
+    last = [None] * NCH
+    for cap in captures:
+        base = int(round((cap.t - t0) * rate)) * per
+        ev: dict[int, list[str]] = {}
+        for c, s in enumerate(cap.signals):
+            if last[c] != s.l0:
+                ev.setdefault(base, []).append(f"{s.l0}{ids[c]}")
+            lv = s.after_edge_levels()
+            for t, v in zip(s.e.tolist(), lv.tolist()):
+                ev.setdefault(base + t * per, []).append(f"{v}{ids[c]}")
+            last[c] = int(s.l0 ^ (s.nedges & 1))
+        for t in sorted(ev):
+            out.write(f"#{t}\n" + "\n".join(ev[t]) + "\n")
+    return out.getvalue().encode()
+
+
+def export_csv(rows: list[tuple]) -> bytes:
+    """rows: (capture_id, wall_time, sample, time_s, row, text, value, kind)"""
+    out = io.StringIO()
+    out.write("capture,wall_time,sample,time_s,decoder,text,value,kind\n")
+    for r in rows:
+        txt = str(r[5]).replace('"', '""')
+        out.write(f'{r[0]},{r[1]:.6f},{r[2]},{r[3]:.9f},{r[4]},"{txt}",'
+                  f'{"" if r[6] is None else r[6]},{r[7]}\n')
+    return out.getvalue().encode()

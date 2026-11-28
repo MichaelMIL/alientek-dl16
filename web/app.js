@@ -1,0 +1,1185 @@
+/* ATK Logic — web client (no build step, no external deps) */
+"use strict";
+
+// ---------------------------------------------------------------------------
+// utils
+// ---------------------------------------------------------------------------
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v;
+    else if (k === "style") e.style.cssText = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, "");
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null) e.append(k.nodeType ? k : document.createTextNode(k));
+  return e;
+}
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function fmtSec(s, prec = 3) {
+  const a = Math.abs(s);
+  if (a === 0) return "0 s";
+  if (a < 1e-6) return (s * 1e9).toFixed(Math.max(0, prec - 2)) + " ns";
+  if (a < 1e-3) return (s * 1e6).toFixed(prec) + " µs";
+  if (a < 1) return (s * 1e3).toFixed(prec) + " ms";
+  return s.toFixed(prec + 1) + " s";
+}
+function fmtFreq(f) {
+  if (!isFinite(f) || f <= 0) return "—";
+  if (f >= 1e6) return (f / 1e6).toFixed(3) + " MHz";
+  if (f >= 1e3) return (f / 1e3).toFixed(3) + " kHz";
+  return f.toFixed(2) + " Hz";
+}
+const fmtBytes = (b) => b > 1e6 ? (b / 1e6).toFixed(1) + " MB" : b > 1e3 ? (b / 1e3).toFixed(0) + " kB" : b + " B";
+const pad = (n, w = 2) => String(n).padStart(w, "0");
+function fmtWall(t, ms = true) {
+  const d = new Date(t * 1000);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` + (ms ? "." + pad(d.getMilliseconds(), 3) : "");
+}
+function toast(msg, kind = "info", ms = 3500) {
+  const t = el("div", { class: `toast ${kind}` }, msg);
+  $("#toasts").append(t);
+  setTimeout(() => t.remove(), ms);
+}
+async function api(path, opt = {}) {
+  const r = await fetch(path, opt);
+  if (!r.ok) throw new Error((await r.text()) || r.statusText);
+  const ct = r.headers.get("content-type") || "";
+  return ct.includes("json") ? r.json() : r;
+}
+const post = (p, b) => api(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b || {}) });
+function store(k, v) { try { localStorage.setItem("atk." + k, JSON.stringify(v)); } catch (e) {} }
+function load(k, d) { try { const v = localStorage.getItem("atk." + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
+
+// ---------------------------------------------------------------------------
+// state
+// ---------------------------------------------------------------------------
+const PALETTE = ["#ff5d6c", "#ff8b3e", "#f5c84b", "#7bd862", "#3ccf91", "#22c3e6", "#4f8cff", "#8b7bff",
+  "#c77dff", "#ff7ac6", "#e0a37a", "#b5d33d", "#4fd1c5", "#6fa8ff", "#b197fc", "#a0aec0"];
+const ACCENTS = ["#4f8cff", "#3ccf91", "#22c3e6", "#8b7bff", "#ff7ac6", "#ff8b3e", "#f5c84b", "#ff5d6c"];
+const DEC_COLORS = { uart: "#3ccf91", spi: "#f5b84b", i2c: "#b197fc" };
+const NCH = 16;
+
+const UI = {
+  theme: load("theme", "dark"),
+  accent: load("accent", ACCENTS[0]),
+  names: load("names", Array.from({ length: NCH }, (_, i) => `CH${pad(i + 1)}`)),
+  colors: load("colors", PALETTE.slice()),
+  hidden: load("hidden", Array(NCH).fill(false)),
+  rowH: load("rowH", 30),
+  fill: load("fill", true),
+  grid: load("grid", true),
+  sbw: load("sbw", 280),
+  bph: load("bph", 220),
+  decoders: load("decoders", [{ id: "d1", type: "uart", name: "UART", enabled: true, ch: { rx: 1, tx: "" },
+    baud: 115200, data_bits: 8, parity: "none", stop_bits: 1, invert: false, fmt: "ascii" }]),
+};
+const saveUI = (k) => store(k, UI[k]);
+
+const S = {
+  status: { state: "offline", settings: {}, stats: {} },
+  caps: [],               // meta, oldest → newest
+  capId: null,
+  cap: null,              // meta of viewed capture
+  rate: 20e6,
+  n: 10_000_000,
+  V: { start: 0, end: 10_000_000 },
+  cache: null,            // wave cache {id,start,end,px,ch}
+  ov: {},                 // overview cache per capture id
+  ann: [], annByRow: {}, annFor: null,
+  cursors: { a: null, b: null },
+  hover: null,
+  search: { q: "", hits: [], idx: -1 },
+  previews: {},           // cap id → decoded text preview
+  wsOK: false,
+};
+
+// ---------------------------------------------------------------------------
+// theme
+// ---------------------------------------------------------------------------
+let TH = {};
+function applyTheme() {
+  const sys = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  const t = UI.theme === "system" ? sys : UI.theme;
+  document.documentElement.dataset.theme = t;
+  document.documentElement.style.setProperty("--accent", UI.accent);
+  document.documentElement.style.setProperty("--sbw", UI.sbw + "px");
+  document.documentElement.style.setProperty("--bph", UI.bph + "px");
+  const cs = getComputedStyle(document.documentElement);
+  for (const k of ["bg", "panel", "panel2", "raise", "border", "text", "muted", "faint", "wave-bg", "grid", "grid2", "accent", "ok", "warn", "err"])
+    TH[k] = cs.getPropertyValue("--" + k).trim();
+  TH.dark = t === "dark";
+  requestDraw();
+}
+matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyTheme);
+
+// ---------------------------------------------------------------------------
+// websocket
+// ---------------------------------------------------------------------------
+let ws;
+function connectWS() {
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  ws.onopen = () => { S.wsOK = true; $("#sbConn").textContent = "server connected"; };
+  ws.onclose = () => {
+    S.wsOK = false;
+    setStatus({ state: "offline", message: "server unreachable" });
+    $("#sbConn").textContent = "server offline — retrying…";
+    setTimeout(connectWS, 1500);
+  };
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    switch (m.type) {
+      case "hello":
+        setStatus(m.status);
+        S.caps = m.captures;
+        $("#log").innerHTML = "";
+        m.log.forEach(addLog);
+        renderCaps();
+        if (S.caps.length && !S.capId) { selectCapture(S.caps[S.caps.length - 1].id); applyHash(); }
+        break;
+      case "status": setStatus(m); break;
+      case "log": addLog(m); if (m.level === "error") toast(m.text, "error"); break;
+      case "capture": onNewCapture(m); break;
+      case "skipped": renderStats(m.stats); break;
+      case "cleared": S.caps = []; S.capId = null; S.cap = null; S.cache = null; renderCaps(); showEmpty(); break;
+      case "reload":
+        S.caps = m.captures; S.ov = {}; S.capId = null; renderCaps();
+        if (S.caps.length) selectCapture(S.caps[0].id);
+        break;
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// device status + controls
+// ---------------------------------------------------------------------------
+function setStatus(st) {
+  S.status = { ...S.status, ...st };
+  if (st.rate) S.rate = st.rate;
+  const s = S.status;
+  const pill = $("#devPill");
+  pill.dataset.s = s.state;
+  const id = s.identity ? ` · rev ${s.identity.revision} fw ${s.identity.fw_major}.${s.identity.fw_minor}` : "";
+  const label = { ready: "ready", capturing: "capturing", connecting: "connecting…", disconnected: "disconnected",
+    error: "error", offline: "server offline" }[s.state] || s.state;
+  $("#devText").textContent = label + (s.state === "ready" || s.state === "capturing" ? id : "");
+  pill.title = s.message || "";
+  const busy = s.state === "connecting" || s.state === "offline";
+  $("#btnCapture").disabled = busy || s.continuous;
+  $("#btnRun").disabled = busy;
+  $("#btnRun").classList.toggle("on", !!s.continuous);
+  $("#btnRun span").textContent = s.continuous ? "Stop" : "Run";
+  $("#btnRecord").classList.toggle("on", !!s.recording);
+  $("#btnRecord span").textContent = s.recording ? `Rec ${s.rec_count || 0}` : "Rec";
+  $("#btnConnect").textContent = s.state === "ready" || s.state === "capturing" ? "Reconnect" : "Connect";
+  renderStats(s.stats);
+  syncSettingsForm();
+}
+function renderStats(st) {
+  if (!st) return;
+  S.status.stats = st;
+  const p = [];
+  if (st.captures) p.push(`<b>${st.captures}</b> captures`);
+  if (st.cycle_s) p.push(`cycle <b>${st.cycle_s.toFixed(2)} s</b>`);
+  if (st.coverage) p.push(`coverage <b>${Math.round(st.coverage * 100)}%</b>`);
+  if (st.skipped) p.push(`skipped ${st.skipped}`);
+  if (st.errors) p.push(`<span style="color:var(--err)">errors ${st.errors}</span>`);
+  $("#runStats").innerHTML = p.join(" · ");
+}
+
+$("#btnConnect").onclick = () => post("/api/connect").catch((e) => toast(e.message, "error"));
+$("#btnCapture").onclick = () => doCapture();
+$("#btnRun").onclick = () => toggleRun();
+$("#btnRecord").onclick = () => post("/api/record", { on: !S.status.recording, names: UI.names }).catch((e) => toast(e.message, "error"));
+function doCapture() { if (!$("#btnCapture").disabled) post("/api/capture").catch((e) => toast(e.message, "error")); }
+function toggleRun() { if (!$("#btnRun").disabled) post(S.status.continuous ? "/api/stop" : "/api/start").catch((e) => toast(e.message, "error")); }
+
+// ---------------------------------------------------------------------------
+// channels
+// ---------------------------------------------------------------------------
+function renderChannels() {
+  const list = $("#chanList");
+  list.innerHTML = "";
+  for (let c = 0; c < NCH; c++) {
+    const edges = S.cap ? S.cap.edges[c] : null;
+    const row = el("div", { class: "ch" + (UI.hidden[c] ? " off" : "") },
+      el("input", { type: "checkbox", checked: !UI.hidden[c], title: "show / hide",
+        onchange: (e) => { UI.hidden[c] = !e.target.checked; saveUI("hidden"); renderChannels(); relayout(); } }),
+      el("input", { type: "color", class: "sw", value: UI.colors[c], title: "colour",
+        oninput: (e) => { UI.colors[c] = e.target.value; saveUI("colors"); requestDraw(); } }),
+      el("input", { class: "name", value: UI.names[c], spellcheck: "false",
+        onchange: (e) => { UI.names[c] = e.target.value.trim() || `CH${pad(c + 1)}`; saveUI("names"); requestDraw(); renderDecoders(); } }),
+      el("span", { class: "act" + (edges ? " hot" : ""), title: "edges in this capture" },
+        edges == null ? "" : edges ? `${edges > 9999 ? (edges / 1000).toFixed(0) + "k" : edges}↕` : (S.cap.l0[c] ? "hi" : "lo")));
+    list.append(row);
+  }
+}
+$("#chAll").onclick = () => { UI.hidden.fill(false); saveUI("hidden"); renderChannels(); relayout(); };
+$("#chActive").onclick = () => {
+  if (!S.cap) return;
+  const anyDec = new Set(enabledDecoders().flatMap((d) => Object.values(d.ch).filter(validCh).map(Number)));
+  for (let c = 0; c < NCH; c++) UI.hidden[c] = !(S.cap.edges[c] > 0 || anyDec.has(c));
+  saveUI("hidden"); renderChannels(); relayout();
+};
+
+// ---------------------------------------------------------------------------
+// decoders
+// ---------------------------------------------------------------------------
+const validCh = (v) => v !== "" && v != null && +v >= 0 && +v < NCH;
+const enabledDecoders = () => UI.decoders.filter((d) => d.enabled);
+const decColor = (d) => d.color || DEC_COLORS[d.type] || "#888";
+function serverDecoders() {
+  return enabledDecoders().map(({ id, enabled, color, ...d }) => d);
+}
+function decoderRows(d) {
+  const up = (r) => r.toUpperCase();
+  if (d.type === "uart") return ["rx", "tx"].filter((r) => validCh(d.ch[r])).map((r) => ({ row: `${d.name} ${up(r)}`, anchor: +d.ch[r], dec: d }));
+  if (d.type === "spi") return ["mosi", "miso"].filter((r) => validCh(d.ch[r])).map((r) => ({ row: `${d.name} ${up(r)}`, anchor: +d.ch[r], dec: d }));
+  if (d.type === "i2c") return validCh(d.ch.sda) && validCh(d.ch.scl) ? [{ row: d.name, anchor: +d.ch.sda, dec: d }] : [];
+  return [];
+}
+function decDesc(d) {
+  const n = (r) => validCh(d.ch[r]) ? UI.names[+d.ch[r]] : "—";
+  if (d.type === "uart") return `${n("rx")}${validCh(d.ch.tx) ? " / " + n("tx") : ""} · ${d.baud} ${d.data_bits}${d.parity[0].toUpperCase()}${d.stop_bits}${d.invert ? " inv" : ""}`;
+  if (d.type === "spi") return `CLK ${n("clk")} · mode ${d.cpol * 2 + +d.cpha} · ${d.bits}b`;
+  if (d.type === "i2c") return `SCL ${n("scl")} · SDA ${n("sda")}`;
+  return "";
+}
+function renderDecoders() {
+  const list = $("#decList");
+  list.innerHTML = "";
+  if (!UI.decoders.length) list.append(el("div", { class: "none" }, "No decoders — add UART, SPI or I²C."));
+  for (const d of UI.decoders) {
+    list.append(el("div", { class: "dec" + (d.enabled ? "" : " off"), onclick: () => openDecoder(d) },
+      el("input", { type: "checkbox", checked: d.enabled, title: "enable",
+        onclick: (e) => e.stopPropagation(),
+        onchange: (e) => { d.enabled = e.target.checked; decodersChanged(); } }),
+      el("span", { class: "tag", style: `background:${decColor(d)}` }, d.type.toUpperCase()),
+      el("b", {}, d.name),
+      el("span", { class: "desc" }, decDesc(d))));
+  }
+}
+function decodersChanged() {
+  saveUI("decoders"); renderDecoders(); S.annFor = null; relayout(); loadAnnotations();
+}
+
+const DEC_FIELDS = {
+  uart: [["ch.rx", "RX channel", "ch"], ["ch.tx", "TX channel", "ch"], ["baud", "Baud rate", "num", 115200],
+    ["data_bits", "Data bits", ["5", "6", "7", "8", "9"], "8"], ["parity", "Parity", ["none", "even", "odd"], "none"],
+    ["stop_bits", "Stop bits", ["1", "1.5", "2"], "1"], ["fmt", "Display", ["ascii", "hex", "dec", "bin"], "ascii"],
+    ["invert", "Inverted (idle low)", "bool", false], ["msb_first", "MSB first", "bool", false]],
+  spi: [["ch.clk", "CLK", "ch"], ["ch.mosi", "MOSI", "ch"], ["ch.miso", "MISO", "ch"], ["ch.cs", "CS", "ch"],
+    ["cpol", "CPOL", ["0", "1"], "0"], ["cpha", "CPHA", ["0", "1"], "0"], ["bits", "Word size", "num", 8],
+    ["order", "Bit order", ["msb", "lsb"], "msb"], ["cs_pol", "CS active", ["low", "high"], "low"],
+    ["fmt", "Display", ["hex", "dec", "ascii", "bin"], "hex"]],
+  i2c: [["ch.scl", "SCL", "ch"], ["ch.sda", "SDA", "ch"], ["fmt", "Display", ["hex", "dec", "ascii", "bin"], "hex"]],
+};
+let editing = null;
+function getPath(o, p) { return p.split(".").reduce((a, k) => (a == null ? a : a[k]), o); }
+function setPath(o, p, v) { const ks = p.split("."); const last = ks.pop(); let a = o; for (const k of ks) a = a[k] ??= {}; a[last] = v; }
+function buildDecFields(type, d) {
+  const box = $("#decFields");
+  box.innerHTML = "";
+  for (const [path, label, kind, def] of DEC_FIELDS[type]) {
+    const cur = d ? getPath(d, path) : undefined;
+    let input;
+    if (kind === "ch") {
+      input = el("select", { "data-path": path, "data-kind": "ch" }, el("option", { value: "" }, "—"),
+        ...UI.names.map((n, i) => el("option", { value: i }, `${n}`)));
+      input.value = cur ?? "";
+    } else if (kind === "num") {
+      input = el("input", { type: "number", "data-path": path, "data-kind": "num", value: cur ?? def });
+    } else if (kind === "bool") {
+      const cb = el("input", { type: "checkbox", "data-path": path, "data-kind": "bool", checked: !!(cur ?? def) });
+      box.append(el("label", { class: "chk" }, cb, label));
+      continue;
+    } else {
+      input = el("select", { "data-path": path, "data-kind": "sel" }, ...kind.map((o) => el("option", { value: o }, o)));
+      input.value = String(cur ?? def);
+    }
+    box.append(el("label", {}, label, input));
+  }
+}
+function openDecoder(d) {
+  editing = d || null;
+  $("#decTitle").textContent = d ? `Edit ${d.name}` : "Add decoder";
+  $("#decType").value = d ? d.type : "uart";
+  $("#decType").disabled = !!d;
+  $("#decName").value = d ? d.name : "";
+  $("#decName").placeholder = (d ? d.type : "uart").toUpperCase();
+  $("#decDelete").style.display = d ? "" : "none";
+  buildDecFields($("#decType").value, d);
+  $("#dlgDecoder").showModal();
+}
+$("#decType").onchange = (e) => { buildDecFields(e.target.value, null); $("#decName").placeholder = e.target.value.toUpperCase(); };
+$("#decAdd").onclick = () => openDecoder(null);
+$("#dlgDecoder").addEventListener("close", () => {
+  const v = $("#dlgDecoder").returnValue;
+  if (v === "delete" && editing) {
+    UI.decoders = UI.decoders.filter((x) => x !== editing);
+    decodersChanged();
+  } else if (v === "save") {
+    const type = $("#decType").value;
+    const d = editing || { id: "d" + Date.now(), type, enabled: true, ch: {} };
+    let name = $("#decName").value.trim() || type.toUpperCase();
+    const taken = new Set(UI.decoders.filter((x) => x !== d).map((x) => x.name));
+    for (let i = 2; taken.has(name); i++) name = name.replace(/ \d+$/, "") + " " + i;
+    d.name = name;
+    for (const inp of $$("#decFields [data-path]")) {
+      const k = inp.dataset.kind;
+      let val = k === "bool" ? inp.checked : inp.value;
+      if (k === "num") val = +val;
+      else if (k === "ch") val = val === "" ? "" : +val;
+      else if (k === "sel" && /^\d+(\.\d+)?$/.test(val)) val = +val;
+      setPath(d, inp.dataset.path, val);
+    }
+    if (!editing) UI.decoders.push(d);
+    decodersChanged();
+  }
+  editing = null;
+});
+
+// ---------------------------------------------------------------------------
+// captures list
+// ---------------------------------------------------------------------------
+function renderCaps() {
+  const list = $("#capList");
+  list.innerHTML = "";
+  $("#capCount").textContent = S.caps.length ? `(${S.caps.length})` : "";
+  const items = S.caps.slice(-400).reverse();
+  for (const c of items) {
+    const act = c.edges.map((e, i) => e ? `<i style="background:${UI.colors[i]}"></i>` : `<i${c.l0[i] ? ' style="opacity:.9"' : ""}></i>`).join("");
+    const tot = c.edges.reduce((a, b) => a + b, 0);
+    const item = el("div", { class: "cap" + (c.id === S.capId ? " sel" : ""), "data-id": c.id,
+      onclick: () => { $("#follow").checked = false; selectCapture(c.id); } },
+      el("span", { class: "id" }, `#${c.seq}`),
+      el("span", { class: "tm" }, fmtWall(c.t)),
+      el("span", { class: "gap" }, c.gap_ms != null ? `+${c.gap_ms.toFixed(0)} ms` : (c.session ? "rec" : "")));
+    const strip = el("div", { class: "strip" }); strip.innerHTML = act; item.append(strip);
+    item.append(el("div", { class: "prev" }, S.previews[c.id] ?? (tot ? `${tot} edges` : "no activity")));
+    list.append(item);
+  }
+}
+function markSelected() {
+  for (const it of $$("#capList .cap")) it.classList.toggle("sel", +it.dataset.id === S.capId);
+}
+function onNewCapture(m) {
+  S.caps.push(m.cap);
+  if (m.dropped?.length) {
+    const d = new Set(m.dropped);
+    S.caps = S.caps.filter((c) => !d.has(c.id));
+    for (const id of m.dropped) { delete S.ov[id]; delete S.previews[id]; }
+  }
+  renderStats(m.stats);
+  if ($("#conLive").checked) consoleFromCapture(m.cap);
+  if ($("#follow").checked || !S.capId) selectCapture(m.cap.id, true);
+  renderCaps();
+}
+$("#capClear").onclick = () => api("/api/captures", { method: "DELETE" });
+$("#follow").onchange = (e) => { if (e.target.checked && S.caps.length) selectCapture(S.caps[S.caps.length - 1].id, true); };
+
+function selectCapture(id, keepView = true) {
+  const meta = S.caps.find((c) => c.id === id);
+  if (!meta) return;
+  const first = !S.cap;
+  S.capId = id; S.cap = meta; S.n = meta.n; S.cache = null;
+  S.ann = []; S.annByRow = {}; S.annFor = null;
+  if (first || !keepView) { S.V = { start: 0, end: S.n }; }
+  S.V.end = Math.min(S.V.end, S.n);
+  $("#empty").style.display = "none";
+  const tot = meta.edges.reduce((a, b) => a + b, 0);
+  $("#vbTitle").innerHTML = `#${meta.seq} <span class="muted">· ${fmtWall(meta.t)} · ${fmtSec(meta.dur, 0)} · ${tot} edges` +
+    (meta.gap_ms != null ? ` · gap ${meta.gap_ms.toFixed(0)} ms` : "") + (meta.session ? ` · ${meta.session}` : "") + "</span>";
+  renderChannels(); markSelected(); loadOverview(); loadAnnotations(); requestDraw();
+}
+function showEmpty() { $("#empty").style.display = ""; $("#vbTitle").textContent = "No capture"; requestDraw(); drawOverview(); }
+
+// ---------------------------------------------------------------------------
+// annotations
+// ---------------------------------------------------------------------------
+async function loadAnnotations() {
+  if (!S.cap) return;
+  const id = S.capId, key = id + JSON.stringify(serverDecoders());
+  if (S.annFor === key) return;
+  const decs = serverDecoders();
+  if (!decs.length) { S.ann = []; S.annByRow = {}; S.annFor = key; renderAnnTable(); requestDraw(); return; }
+  try {
+    const r = await post(`/api/captures/${id}/decode`, { decoders: decs });
+    if (S.capId !== id) return;
+    S.ann = r.ann; S.annFor = key;
+    S.annByRow = {};
+    for (const a of r.ann) (S.annByRow[a.row] ??= []).push(a);
+    S.previews[id] = previewText(r.ann);
+    renderAnnTable(); runSearch(false); requestDraw();
+    const it = $(`#capList .cap[data-id="${id}"] .prev`); if (it) it.textContent = S.previews[id];
+  } catch (e) { toast("decode failed: " + e.message, "error"); }
+}
+function previewText(ann) {
+  const t = ann.filter((a) => a.kind !== "ctrl").slice(0, 60).map((a) => a.text.length === 1 ? a.text : a.text === "\\n" ? "⏎" : a.text === "\\r" ? "" : ` ${a.text} `).join("");
+  return t.trim() || (ann.length ? `${ann.length} annotations` : "no decoded data");
+}
+function renderAnnTable() {
+  const box = $("#annTable");
+  const f = $("#annFilter").value.trim().toLowerCase();
+  const rows = f ? S.ann.filter((a) => a.text.toLowerCase().includes(f) || a.row.toLowerCase().includes(f)) : S.ann;
+  $("#annCount").textContent = S.ann.length ? `${rows.length}/${S.ann.length}` : "";
+  box.innerHTML = "";
+  box.append(el("div", { class: "r h" }, el("span", {}, "time"), el("span", {}, "decoder"), el("span", {}, "data"), el("span", {}, "value")));
+  const frag = document.createDocumentFragment();
+  for (const a of rows.slice(0, 3000)) {
+    frag.append(el("div", { class: "r" + (a.kind === "err" ? " err" : ""), onclick: () => zoomTo(a.s, a.e, 24) },
+      el("span", {}, fmtSec(a.s / S.rate, 3)), el("span", {}, a.row),
+      el("span", {}, a.text + (a.err ? `  (${a.err})` : "")),
+      el("span", {}, a.val != null ? "0x" + a.val.toString(16).toUpperCase().padStart(2, "0") : "")));
+  }
+  box.append(frag);
+}
+$("#annFilter").oninput = renderAnnTable;
+
+// search over decoded rows (joined text)
+function runSearch(jump = true) {
+  const q = $("#search").value;
+  S.search = { q, hits: [], idx: -1 };
+  if (q) {
+    for (const [row, list] of Object.entries(S.annByRow)) {
+      const toks = list.map((a) => a.text === "\\n" ? "\n" : a.text === "\\r" ? "\r" : a.text === "\\t" ? "\t" : a.text.length === 1 ? a.text : a.text + " ");
+      const starts = []; let str = "";
+      for (const t of toks) { starts.push(str.length); str += t; }
+      const lower = str.toLowerCase(), ql = q.toLowerCase();
+      for (let i = lower.indexOf(ql); i >= 0; i = lower.indexOf(ql, i + 1)) {
+        let a = bsearch(starts, i); let b = bsearch(starts, i + ql.length - 1);
+        S.search.hits.push({ row, s: list[a].s, e: list[b].e });
+      }
+    }
+    S.search.hits.sort((x, y) => x.s - y.s);
+  }
+  $("#searchInfo").textContent = q ? `${S.search.hits.length ? 1 : 0}/${S.search.hits.length}` : "";
+  if (jump && S.search.hits.length) searchStep(0, true);
+  requestDraw();
+}
+function bsearch(arr, v) { let lo = 0, hi = arr.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (arr[m] <= v) lo = m; else hi = m - 1; } return lo; }
+function searchStep(d, abs = false) {
+  const h = S.search.hits; if (!h.length) return;
+  S.search.idx = abs ? d : (S.search.idx + d + h.length) % h.length;
+  const x = h[S.search.idx];
+  $("#searchInfo").textContent = `${S.search.idx + 1}/${h.length}`;
+  zoomTo(x.s, x.e, 3);
+}
+$("#search").addEventListener("input", () => runSearch(true));
+$("#search").addEventListener("keydown", (e) => { if (e.key === "Enter") searchStep(e.shiftKey ? -1 : 1); if (e.key === "Escape") e.target.blur(); });
+$("#searchNext").onclick = () => searchStep(1);
+$("#searchPrev").onclick = () => searchStep(-1);
+
+// ---------------------------------------------------------------------------
+// console (live decoded stream across captures)
+// ---------------------------------------------------------------------------
+const CON = { lines: 0, open: {}, lastEnd: null };
+async function consoleFromCapture(meta) {
+  const decs = serverDecoders();
+  if (!decs.length) return;
+  try {
+    const r = await post(`/api/captures/${meta.id}/decode`, { decoders: decs });
+    S.previews[meta.id] = previewText(r.ann);
+    consoleAppend(meta, r.ann);
+    const it = $(`#capList .cap[data-id="${meta.id}"] .prev`); if (it) it.textContent = S.previews[meta.id];
+  } catch (e) { /* capture may have been dropped */ }
+}
+function conNode(cls, text) { return el("span", { class: cls }, text); }
+function consoleAppend(meta, ann) {
+  const pre = $("#console");
+  const atBottom = pre.parentElement.scrollTop + pre.parentElement.clientHeight >= pre.parentElement.scrollHeight - 30;
+  const hex = $("#conFmt").value === "hex", ts = $("#conTs").checked;
+  const uartRows = new Set(enabledDecoders().filter((d) => d.type === "uart").flatMap((d) => decoderRows(d).map((r) => r.row)));
+  const multi = new Set(ann.map((a) => a.row)).size > 1 || Object.keys(CON.open).length > 1;
+  const frag = document.createDocumentFragment();
+  const gapped = meta.gap_ms != null && meta.gap_ms > 0;
+  if ($("#conSep").checked) frag.append(conNode("sep", `── #${meta.seq} · ${fmtWall(meta.t)}${gapped ? ` · gap ${meta.gap_ms.toFixed(0)} ms` : ""} ──`));
+  if (gapped) for (const row in CON.open) if (CON.open[row].text) CON.open[row].text += " ⋯ ";
+  const flush = (row) => {
+    const o = CON.open[row]; if (!o || !o.text) { delete CON.open[row]; return; }
+    const line = el("span", {});
+    if (ts) line.append(conNode("ts", fmtWall(o.t) + "  "));
+    if (multi) line.append(conNode("rw", row + " › "));
+    line.append(o.text, "\n");
+    frag.append(line); CON.lines++;
+    delete CON.open[row];
+  };
+  for (const a of ann) {
+    const t = meta.t + a.s / S.rate;
+    const o = (CON.open[a.row] ??= { t, text: "", last: a.e });
+    if (!o.text) o.t = t;
+    if (uartRows.has(a.row)) {
+      if (a.val === 10) { flush(a.row); continue; }
+      if (a.val === 13) continue;
+      o.text += hex ? (a.val != null ? a.val.toString(16).toUpperCase().padStart(2, "0") + " " : a.text + " ")
+        : a.text.length === 1 ? a.text : a.text === "\\t" ? "\t" : `⟨${a.text}⟩`;
+      if (o.text.length > 400) flush(a.row);
+    } else {
+      if (o.text && a.s - o.last > S.rate * 1e-4) { flush(a.row); CON.open[a.row] = { t, text: "", last: a.e }; }
+      CON.open[a.row].text += a.text + " ";
+      CON.open[a.row].last = a.e;
+      if (a.text === "P") flush(a.row);
+    }
+  }
+  for (const row in CON.open) if (!uartRows.has(row)) flush(row);
+  pre.append(frag);
+  while (CON.lines > 5000 && pre.firstChild) { pre.firstChild.remove(); CON.lines--; }
+  if (atBottom) pre.parentElement.scrollTop = pre.parentElement.scrollHeight;
+}
+$("#conClear").onclick = () => { $("#console").innerHTML = ""; CON.lines = 0; CON.open = {}; };
+$("#conReplay").onclick = async () => {
+  if (!serverDecoders().length) return toast("add a decoder first", "warn");
+  $("#conClear").onclick();
+  for (const c of S.caps.slice()) await consoleFromCapture(c);
+  toast(`decoded ${S.caps.length} captures into the console`, "ok");
+};
+
+// ---------------------------------------------------------------------------
+// log
+// ---------------------------------------------------------------------------
+let logErrors = 0;
+function addLog(m) {
+  const box = $("#log");
+  box.append(el("div", { class: m.level }, el("span", { class: "t" }, fmtWall(m.t)), m.text));
+  while (box.childElementCount > 500) box.firstChild.remove();
+  box.parentElement.scrollTop = box.parentElement.scrollHeight;
+  if (m.level === "error" && !$('.tab[data-tab="log"]').classList.contains("active")) {
+    logErrors++; $("#logBadge").textContent = logErrors;
+  }
+}
+$("#logClear").onclick = () => { $("#log").innerHTML = ""; };
+
+// tabs
+for (const t of $$(".tab")) t.onclick = () => {
+  $$(".tab").forEach((x) => x.classList.toggle("active", x === t));
+  $$(".tabpane").forEach((p) => p.classList.toggle("active", p.id === "pane-" + t.dataset.tab));
+  $$(".tab-tools").forEach((x) => x.hidden = x.dataset.for !== t.dataset.tab);
+  if (t.dataset.tab === "log") { logErrors = 0; $("#logBadge").textContent = ""; }
+};
+
+// ---------------------------------------------------------------------------
+// waveform view
+// ---------------------------------------------------------------------------
+const cv = $("#wave"), ctx = cv.getContext("2d");
+const wrap = $("#waveWrap");
+const RULER = 28, GUT = 132, ANN_H = 22;
+let rows = [], W = 0, H = 0, dpr = 1;
+const plotW = () => Math.max(10, W - GUT - 8);
+const spp = () => (S.V.end - S.V.start) / plotW();
+const xOf = (s) => GUT + (s - S.V.start) / spp();
+const sOf = (x) => S.V.start + (x - GUT) * spp();
+
+function relayout() {
+  rows = [];
+  let y = RULER + 4;
+  const rh = +UI.rowH;
+  const drs = enabledDecoders().flatMap(decoderRows);
+  const placed = new Set();
+  for (let c = 0; c < NCH; c++) {
+    if (UI.hidden[c]) continue;
+    rows.push({ kind: "ch", ch: c, y, h: rh }); y += rh;
+    for (const dr of drs) if (dr.anchor === c) { rows.push({ kind: "ann", ...dr, y, h: ANN_H }); y += ANN_H + 2; placed.add(dr); }
+  }
+  for (const dr of drs) if (!placed.has(dr)) { rows.push({ kind: "ann", ...dr, y, h: ANN_H }); y += ANN_H + 2; }
+  resize(y + 10);
+}
+function resize(contentH) {
+  dpr = window.devicePixelRatio || 1;
+  W = wrap.clientWidth;
+  H = Math.max(wrap.clientHeight - 2, contentH ?? H);
+  cv.style.height = H + "px";
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  requestDraw();
+}
+new ResizeObserver(() => relayout()).observe(wrap);
+
+let drawPending = false;
+function requestDraw() { if (!drawPending) { drawPending = true; requestAnimationFrame(() => { drawPending = false; draw(); drawOverview(); }); } }
+
+function niceStep(minSamples) {
+  const p = Math.pow(10, Math.floor(Math.log10(minSamples)));
+  for (const m of [1, 2, 5, 10]) if (m * p >= minSamples) return m * p;
+  return 10 * p;
+}
+
+function draw() {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = TH["wave-bg"]; ctx.fillRect(0, 0, W, H);
+  if (!S.cap) return;
+  ensureWave();
+  const x0 = GUT, x1 = W - 8, sp = spp();
+
+  // grid + ruler
+  const step = niceStep(sp * 90);
+  ctx.fillStyle = TH.panel; ctx.fillRect(0, 0, W, RULER);
+  ctx.strokeStyle = TH.border; ctx.beginPath(); ctx.moveTo(0, RULER + .5); ctx.lineTo(W, RULER + .5); ctx.stroke();
+  ctx.font = `11px ${getComputedStyle(document.body).getPropertyValue("--mono")}`;
+  ctx.textBaseline = "middle";
+  for (let s = Math.ceil(S.V.start / step) * step; s <= S.V.end; s += step) {
+    const x = Math.round(xOf(s)) + .5;
+    if (UI.grid) { ctx.strokeStyle = TH.grid2; ctx.beginPath(); ctx.moveTo(x, RULER); ctx.lineTo(x, H); ctx.stroke(); }
+    ctx.strokeStyle = TH.faint; ctx.beginPath(); ctx.moveTo(x, RULER - 7); ctx.lineTo(x, RULER); ctx.stroke();
+    ctx.fillStyle = TH.muted; ctx.textAlign = "left";
+    ctx.fillText(fmtSec(s / S.rate, step / S.rate < 1e-6 ? 3 : step / S.rate < 1e-3 ? 2 : 1), x + 4, RULER / 2);
+    if (UI.grid) {
+      ctx.strokeStyle = TH.grid;
+      for (let k = 1; k < 5; k++) { const xx = Math.round(xOf(s + step * k / 5)) + .5; if (xx > x1) break; ctx.beginPath(); ctx.moveTo(xx, RULER); ctx.lineTo(xx, H); ctx.stroke(); }
+    }
+  }
+
+  // A/B shaded region
+  const { a, b } = S.cursors;
+  if (a != null && b != null) {
+    ctx.fillStyle = TH.dark ? "rgba(167,139,250,.07)" : "rgba(124,92,230,.07)";
+    const xa = xOf(Math.min(a, b)), xb = xOf(Math.max(a, b));
+    ctx.fillRect(Math.max(x0, xa), RULER, Math.min(x1, xb) - Math.max(x0, xa), H - RULER);
+  }
+
+  // rows
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x0, RULER, x1 - x0, H - RULER); ctx.clip();
+  for (const r of rows) {
+    if (r.kind === "ch") drawChannelRow(r);
+    else drawAnnRow(r);
+  }
+  // search hits
+  for (let i = 0; i < S.search.hits.length; i++) {
+    const h = S.search.hits[i], r = rows.find((q) => q.row === h.row);
+    if (!r) continue;
+    const xa = xOf(h.s), xb = xOf(h.e);
+    if (xb < x0 || xa > x1) continue;
+    ctx.strokeStyle = i === S.search.idx ? TH.warn : TH.accent; ctx.lineWidth = 2;
+    ctx.strokeRect(xa - 2, r.y - 2, Math.max(4, xb - xa + 4), r.h + 4); ctx.lineWidth = 1;
+  }
+  ctx.restore();
+
+  // gutter labels
+  ctx.fillStyle = TH.panel; ctx.fillRect(0, RULER + 1, GUT - 6, H);
+  ctx.strokeStyle = TH.border; ctx.beginPath(); ctx.moveTo(GUT - 5.5, RULER); ctx.lineTo(GUT - 5.5, H); ctx.stroke();
+  ctx.textAlign = "left";
+  for (const r of rows) {
+    const cy = r.y + r.h / 2;
+    if (r.kind === "ch") {
+      ctx.fillStyle = UI.colors[r.ch]; ctx.fillRect(8, r.y + 4, 3, r.h - 8);
+      ctx.fillStyle = TH.text; ctx.font = `600 12px ${getComputedStyle(document.body).fontFamily}`;
+      ctx.fillText(UI.names[r.ch], 18, cy);
+      if (S.hover && S.hover.s != null) {
+        const lv = levelAt(r.ch, S.hover.s);
+        if (lv != null) { ctx.fillStyle = lv ? UI.colors[r.ch] : TH.faint; ctx.font = `10px monospace`; ctx.textAlign = "right"; ctx.fillText(lv ? "1" : "0", GUT - 12, cy); ctx.textAlign = "left"; }
+      }
+    } else {
+      ctx.fillStyle = decColor(r.dec); ctx.globalAlpha = .9;
+      ctx.beginPath(); ctx.roundRect(18, r.y + 4, 4, r.h - 8, 2); ctx.fill(); ctx.globalAlpha = 1;
+      ctx.fillStyle = TH.muted; ctx.font = `11px ${getComputedStyle(document.body).fontFamily}`;
+      ctx.fillText(r.row, 28, cy);
+    }
+  }
+
+  // cursors
+  for (const [k, col] of [["a", "#ff9f43"], ["b", "#a78bfa"]]) {
+    const s = S.cursors[k]; if (s == null) continue;
+    const x = Math.round(xOf(s)) + .5; if (x < x0 || x > x1) continue;
+    ctx.strokeStyle = col; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(x, RULER); ctx.lineTo(x, H); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = col; ctx.beginPath(); ctx.roundRect(x - 8, 3, 16, 15, 4); ctx.fill();
+    ctx.fillStyle = "#111"; ctx.textAlign = "center"; ctx.font = "bold 10px sans-serif"; ctx.fillText(k.toUpperCase(), x, 11);
+  }
+  // hover line
+  if (S.hover && S.hover.x >= x0 && S.hover.x <= x1) {
+    ctx.strokeStyle = TH.faint; ctx.beginPath(); ctx.moveTo(S.hover.x + .5, RULER); ctx.lineTo(S.hover.x + .5, H); ctx.stroke();
+  }
+  updateStatusbar();
+}
+
+function levelAt(ch, s) {
+  const C = S.cache; if (!C || !C.ch[ch] || s < C.start || s > C.end) return null;
+  const d = C.ch[ch];
+  if (d.e) { let i = 0, lo = 0, hi = d.e.length; while (lo < hi) { const m = (lo + hi) >> 1; if (d.e[m] <= s) lo = m + 1; else hi = m; } i = lo; return d.l0 ^ (i & 1); }
+  const bw = (C.end - C.start) / C.px; const c = d.b[Math.floor((s - C.start) / bw)];
+  return c === "1" ? 1 : c === "0" ? 0 : null;
+}
+
+function drawChannelRow(r) {
+  const C = S.cache; if (!C || C.id !== S.capId) return;
+  const d = C.ch[r.ch]; if (!d) return;
+  const yH = r.y + 5, yL = r.y + r.h - 5, col = UI.colors[r.ch];
+  const x0 = GUT, x1 = W - 8;
+  ctx.strokeStyle = TH.grid; ctx.beginPath(); ctx.moveTo(x0, r.y + r.h + .5); ctx.lineTo(x1, r.y + r.h + .5); ctx.stroke();
+  ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.lineJoin = "miter";
+  const fillA = TH.dark ? .14 : .12;
+  if (d.e) {
+    let lvl = d.l0, xs = Math.max(x0 - 2, xOf(C.start));
+    const xEnd = Math.min(x1 + 2, xOf(C.end));
+    const highs = [];
+    ctx.beginPath(); ctx.moveTo(xs, lvl ? yH : yL);
+    let segStart = lvl ? xs : null;
+    for (const e of d.e) {
+      const x = xOf(e);
+      if (x < x0 - 2) { lvl ^= 1; ctx.moveTo(x0 - 2, lvl ? yH : yL); segStart = lvl ? x0 - 2 : null; continue; }
+      if (x > xEnd) break;
+      ctx.lineTo(x, lvl ? yH : yL);
+      if (lvl) { highs.push([segStart, x]); }
+      lvl ^= 1;
+      ctx.lineTo(x, lvl ? yH : yL);
+      segStart = lvl ? x : null;
+    }
+    ctx.lineTo(xEnd, lvl ? yH : yL);
+    if (lvl && segStart != null) highs.push([segStart, xEnd]);
+    ctx.stroke();
+    if (UI.fill) { ctx.globalAlpha = fillA; ctx.fillStyle = col; for (const [a, b] of highs) ctx.fillRect(a, yH, b - a, yL - yH); ctx.globalAlpha = 1; }
+  } else if (d.b) {
+    const bw = (C.end - C.start) / C.px;
+    const i0 = Math.max(0, Math.floor((S.V.start - C.start) / bw) - 1);
+    const i1 = Math.min(C.px, Math.ceil((S.V.end - C.start) / bw) + 1);
+    let prev = null, runStart = 0;
+    const flushRun = (ch, a, b) => {
+      const xa = xOf(C.start + a * bw), xb = xOf(C.start + b * bw);
+      if (ch === "2") {
+        ctx.globalAlpha = .55; ctx.fillStyle = col; ctx.fillRect(xa, yH, Math.max(1, xb - xa), yL - yH); ctx.globalAlpha = 1;
+      } else {
+        const y = ch === "1" ? yH : yL;
+        ctx.beginPath(); ctx.moveTo(xa, y); ctx.lineTo(xb, y); ctx.stroke();
+        if (ch === "1" && UI.fill) { ctx.globalAlpha = fillA; ctx.fillStyle = col; ctx.fillRect(xa, yH, xb - xa, yL - yH); ctx.globalAlpha = 1; }
+      }
+    };
+    for (let i = i0; i <= i1; i++) {
+      const ch = i < i1 ? d.b[i] : null;
+      if (ch !== prev) {
+        if (prev != null) {
+          flushRun(prev, runStart, i);
+          if (ch != null && prev !== "2" && ch !== "2") { const x = xOf(C.start + i * bw); ctx.beginPath(); ctx.moveTo(x, yH); ctx.lineTo(x, yL); ctx.stroke(); }
+        }
+        prev = ch; runStart = i;
+      }
+    }
+  }
+  ctx.lineWidth = 1;
+}
+
+const textW = new Map();
+function measure(t) { let w = textW.get(t); if (w == null) { w = ctx.measureText(t).width; if (textW.size > 5000) textW.clear(); textW.set(t, w); } return w; }
+
+function drawAnnRow(r) {
+  const list = S.annByRow[r.row]; if (!list || !list.length) return;
+  const col = decColor(r.dec), x0 = GUT, x1 = W - 8;
+  const yT = r.y + 2, yB = r.y + r.h - 2, yM = (yT + yB) / 2;
+  let lo = 0, hi = list.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (list[m].e < S.V.start) lo = m + 1; else hi = m; }
+  ctx.font = `11px ${getComputedStyle(document.body).getPropertyValue("--mono")}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  let lastTick = -1;
+  for (let i = lo; i < list.length; i++) {
+    const a = list[i]; if (a.s > S.V.end) break;
+    const xa = xOf(a.s), xb = xOf(a.e), w = xb - xa;
+    const c = a.kind === "err" ? TH.err : a.kind === "ctrl" ? TH.warn : col;
+    if (w < 3) {
+      const xi = Math.round(xa); if (xi === lastTick) continue; lastTick = xi;
+      ctx.fillStyle = c; ctx.fillRect(xi, yT + 3, 1.5, yB - yT - 6); continue;
+    }
+    const k = Math.min(5, w / 3);
+    ctx.beginPath();
+    ctx.moveTo(xa, yM); ctx.lineTo(xa + k, yT); ctx.lineTo(xb - k, yT); ctx.lineTo(xb, yM); ctx.lineTo(xb - k, yB); ctx.lineTo(xa + k, yB); ctx.closePath();
+    ctx.globalAlpha = TH.dark ? .22 : .18; ctx.fillStyle = c; ctx.fill(); ctx.globalAlpha = 1;
+    ctx.strokeStyle = c; ctx.stroke();
+    const label = a.text === " " ? "␣" : a.text;
+    const tw = measure(label);
+    if (tw + 8 < w) {
+      ctx.fillStyle = TH.text;
+      ctx.fillText(label, clamp((xa + xb) / 2, x0 + tw / 2 + 2, x1 - tw / 2 - 2), yM + .5);
+    } else if (w > 14) { ctx.fillStyle = TH.text; ctx.fillText("…", (xa + xb) / 2, yM); }
+  }
+}
+
+// --- wave data fetching ---
+let waveCtl = null, waveTimer = null;
+function waveOK() {
+  const C = S.cache;
+  if (!C || C.id !== S.capId) return false;
+  if (C.start > S.V.start + 1 || C.end < S.V.end - 1) return false;
+  return (C.end - C.start) / C.px <= spp() * 1.25 || C.full;
+}
+function ensureWave() {
+  if (waveOK() || waveTimer) return;
+  waveTimer = setTimeout(fetchWave, 25);
+}
+async function fetchWave() {
+  waveTimer = null;
+  if (!S.cap || waveOK()) return;
+  const id = S.capId, sp = spp(), span = S.V.end - S.V.start;
+  let start = Math.max(0, S.V.start - span), end = Math.min(S.n, S.V.end + span);
+  let px = Math.round((end - start) / sp);
+  if (px > 8000) { const half = 4000 * sp; const mid = (S.V.start + S.V.end) / 2; start = Math.max(0, mid - half); end = Math.min(S.n, mid + half); px = Math.round((end - start) / sp); }
+  px = clamp(px, 16, 8000);
+  waveCtl?.abort(); waveCtl = new AbortController();
+  try {
+    const r = await api(`/api/captures/${id}/wave?start=${Math.floor(start)}&end=${Math.ceil(end)}&px=${px}`, { signal: waveCtl.signal });
+    if (id !== S.capId) return;
+    S.cache = { ...r, full: start <= 0 && end >= S.n && px >= plotW() * (end - start) / span * 0.8 };
+    requestDraw();
+  } catch (e) { if (e.name !== "AbortError") { console.warn(e); } }
+}
+
+// --- overview (minimap) ---
+const ov = $("#overview"), octx = ov.getContext("2d");
+async function loadOverview() {
+  const id = S.capId; if (!id || S.ov[id]) { drawOverview(); return; }
+  const px = Math.max(200, Math.min(4000, ov.clientWidth));
+  try {
+    const r = await api(`/api/captures/${id}/wave?start=0&end=${S.n}&px=${px}`);
+    S.ov[id] = r; drawOverview();
+  } catch (e) { }
+}
+function drawOverview() {
+  const w = ov.clientWidth, h = ov.clientHeight, d = window.devicePixelRatio || 1;
+  if (ov.width !== Math.round(w * d)) { ov.width = Math.round(w * d); ov.height = Math.round(h * d); }
+  octx.setTransform(d, 0, 0, d, 0, 0);
+  octx.fillStyle = TH.panel; octx.fillRect(0, 0, w, h);
+  const r = S.ov[S.capId]; if (!r || !S.cap) return;
+  const vis = [...Array(NCH).keys()].filter((c) => !UI.hidden[c]);
+  const bandH = Math.max(1, (h - 6) / Math.max(1, vis.length));
+  vis.forEach((c, k) => {
+    const dd = r.ch[c], y = 3 + k * bandH; if (!dd) return;
+    octx.fillStyle = UI.colors[c];
+    if (dd.e) {
+      octx.globalAlpha = .9;
+      for (const e of dd.e) octx.fillRect(e / S.n * w, y, 1, Math.max(1, bandH - .5));
+    } else {
+      const bw = w / r.px;
+      for (let i = 0; i < dd.b.length; i++) if (dd.b[i] === "2") { octx.globalAlpha = .9; octx.fillRect(i * bw, y, Math.max(1, bw), Math.max(1, bandH - .5)); }
+    }
+    octx.globalAlpha = 1;
+  });
+  const xa = S.V.start / S.n * w, xb = S.V.end / S.n * w;
+  octx.fillStyle = TH.dark ? "rgba(0,0,0,.45)" : "rgba(255,255,255,.6)";
+  octx.fillRect(0, 0, xa, h); octx.fillRect(xb, 0, w - xb, h);
+  octx.strokeStyle = TH.accent; octx.lineWidth = 1.5; octx.strokeRect(xa + .75, .75, Math.max(2, xb - xa - 1.5), h - 1.5); octx.lineWidth = 1;
+}
+function ovNav(e) {
+  const r = ov.getBoundingClientRect();
+  const s = clamp((e.clientX - r.left) / r.width, 0, 1) * S.n, span = S.V.end - S.V.start;
+  setView(s - span / 2, s + span / 2);
+}
+ov.addEventListener("mousedown", (e) => {
+  if (!S.cap) return; ovNav(e);
+  const mv = (ev) => ovNav(ev), up = () => { removeEventListener("mousemove", mv); removeEventListener("mouseup", up); };
+  addEventListener("mousemove", mv); addEventListener("mouseup", up);
+});
+
+// --- view control ---
+const MIN_SPAN = 40;
+function setView(a, b) {
+  let span = clamp(b - a, MIN_SPAN, S.n);
+  a = clamp(a, 0, S.n - span);
+  S.V = { start: a, end: a + span };
+  requestDraw();
+  saveHash();
+}
+let hashTimer = null;
+function saveHash() {
+  clearTimeout(hashTimer);
+  hashTimer = setTimeout(() => {
+    if (!S.cap) return;
+    history.replaceState(null, "", `#cap=${S.cap.seq}&s=${Math.round(S.V.start)}&e=${Math.round(S.V.end)}`);
+  }, 300);
+}
+function applyHash() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (!h.size) return false;
+  if (h.has("theme")) { UI.theme = h.get("theme"); saveUI("theme"); applyTheme(); }
+  const c = h.has("cap") ? S.caps.find((x) => x.seq === +h.get("cap")) : null;
+  if (c) { $("#follow").checked = false; selectCapture(c.id); }
+  if (h.has("act")) { const go = () => S.ov[S.capId] ? zoomActivity() : setTimeout(go, 100); go(); }
+  else if (h.has("s") && h.has("e")) setView(+h.get("s"), +h.get("e"));
+  return !!c;
+}
+function zoomAt(factor, s) {
+  const { start, end } = S.V;
+  s = s ?? (start + end) / 2;
+  setView(s - (s - start) * factor, s + (end - s) * factor);
+}
+function zoomTo(s, e, margin = 4) {
+  const w = Math.max(e - s, MIN_SPAN / margin);
+  const mid = (s + e) / 2;
+  setView(mid - w * margin / 2, mid + w * margin / 2);
+}
+function zoomActivity() {
+  const r = S.ov[S.capId]; if (!r) return;
+  let lo = Infinity, hi = -Infinity;
+  for (let c = 0; c < NCH; c++) {
+    if (UI.hidden[c]) continue; const d = r.ch[c]; if (!d) continue;
+    if (d.e && d.e.length) { lo = Math.min(lo, d.e[0]); hi = Math.max(hi, d.e[d.e.length - 1]); }
+    else if (d.b) { const i = d.b.indexOf("2"), j = d.b.lastIndexOf("2"); const bw = S.n / r.px; if (i >= 0) { lo = Math.min(lo, i * bw); hi = Math.max(hi, (j + 1) * bw); } }
+  }
+  if (lo === Infinity) { toast("no activity on visible channels"); return; }
+  const m = Math.max((hi - lo) * .04, 200);
+  setView(lo - m, hi + m);
+}
+$("#zoomIn").onclick = () => zoomAt(1 / 2);
+$("#zoomOut").onclick = () => zoomAt(2);
+$("#zoomFit").onclick = () => setView(0, S.n);
+$("#zoomAct").onclick = zoomActivity;
+
+// --- mouse ---
+function rowAt(y) { return rows.find((r) => y >= r.y && y < r.y + r.h + 2); }
+function snap(s, r) {
+  if (!r || r.kind !== "ch") return s;
+  const d = S.cache?.ch[r.ch]; if (!d?.e?.length) return s;
+  let lo = 0, hi = d.e.length - 1;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (d.e[m] < s) lo = m + 1; else hi = m; }
+  let best = null;
+  for (const i of [lo - 1, lo]) if (i >= 0 && i < d.e.length && (best == null || Math.abs(d.e[i] - s) < Math.abs(best - s))) best = d.e[i];
+  return best != null && Math.abs(xOf(best) - xOf(s)) < 8 ? best : s;
+}
+let drag = null;
+cv.addEventListener("mousedown", (e) => {
+  if (!S.cap) return;
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left;
+  if (x < GUT) return;
+  drag = { x0: e.clientX, v0: { ...S.V }, moved: false, btn: e.button, shift: e.shiftKey };
+  e.preventDefault();
+});
+addEventListener("mousemove", (e) => {
+  if (drag) {
+    const dx = e.clientX - drag.x0;
+    if (Math.abs(dx) > 3) drag.moved = true;
+    if (drag.moved) {
+      cv.classList.add("panning");
+      const sp = (drag.v0.end - drag.v0.start) / plotW();
+      setView(drag.v0.start - dx * sp, drag.v0.end - dx * sp);
+    }
+  }
+});
+addEventListener("mouseup", (e) => {
+  if (!drag) return;
+  cv.classList.remove("panning");
+  if (!drag.moved && drag.btn === 0) {
+    const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    const s = snap(clamp(sOf(x), 0, S.n), rowAt(y));
+    if (drag.shift) S.cursors.b = s; else S.cursors.a = s;
+    requestDraw();
+  }
+  drag = null;
+});
+cv.addEventListener("contextmenu", (e) => {
+  e.preventDefault(); if (!S.cap) return;
+  const r = cv.getBoundingClientRect();
+  S.cursors.b = snap(clamp(sOf(e.clientX - r.left), 0, S.n), rowAt(e.clientY - r.top)); requestDraw();
+});
+cv.addEventListener("dblclick", (e) => { const r = cv.getBoundingClientRect(); zoomAt(1 / 4, sOf(e.clientX - r.left)); });
+cv.addEventListener("wheel", (e) => {
+  if (!S.cap || e.altKey) return;
+  e.preventDefault();
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left;
+  const span = S.V.end - S.V.start;
+  if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+    const d = (e.shiftKey ? e.deltaY : e.deltaX) || e.deltaY;
+    setView(S.V.start + d / 600 * span, S.V.end + d / 600 * span);
+  } else {
+    const f = Math.pow(1.0018, e.deltaY * (e.deltaMode === 1 ? 30 : 1));
+    zoomAt(f, x >= GUT ? sOf(x) : undefined);
+  }
+}, { passive: false });
+
+let measTimer = null, measKey = "";
+cv.addEventListener("mousemove", (e) => {
+  if (!S.cap) return;
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  const s = x >= GUT ? clamp(sOf(x), 0, S.n) : null;
+  S.hover = { x, y, s, row: rowAt(y) };
+  requestDraw();
+  showTooltip(e);
+});
+cv.addEventListener("mouseleave", () => { S.hover = null; $("#tooltip").style.display = "none"; requestDraw(); });
+
+function showTooltip(e) {
+  const tt = $("#tooltip"), h = S.hover;
+  if (!h || h.s == null || drag?.moved) { tt.style.display = "none"; return; }
+  const lines = [`<b>${fmtSec(h.s / S.rate, 3)}</b> <span class="k">· sample ${Math.round(h.s).toLocaleString()}</span>`];
+  const r = h.row;
+  if (r?.kind === "ann") {
+    const list = S.annByRow[r.row] || [];
+    const a = list.find((q) => q.s <= h.s && q.e >= h.s);
+    if (a) {
+      lines.push(`<span class="k">${r.row}</span> ${escapeHtml(a.text)}`);
+      if (a.val != null) lines.push(`<span class="k">value</span> 0x${a.val.toString(16).toUpperCase().padStart(2, "0")} · ${a.val} · 0b${a.val.toString(2).padStart(8, "0")}`);
+      if (a.err) lines.push(`<span style="color:var(--err)">${a.err} error</span>`);
+      lines.push(`<span class="k">duration</span> ${fmtSec((a.e - a.s) / S.rate)}`);
+    }
+    placeTip(tt, e, lines);
+  } else if (r?.kind === "ch") {
+    const key = `${S.capId}:${r.ch}:${Math.round(h.s)}`;
+    placeTip(tt, e, lines.concat(tt._meas && tt._meas.ch === r.ch && Math.abs(tt._meas.t - h.s) < spp() * 6 ? tt._meas.lines : [`<span class="k">${UI.names[r.ch]}</span> …`]));
+    clearTimeout(measTimer);
+    measTimer = setTimeout(async () => {
+      if (key === measKey) return; measKey = key;
+      try {
+        const m = await api(`/api/captures/${S.capId}/measure?ch=${r.ch}&t=${Math.round(h.s)}`);
+        const L = [`<span class="k">${escapeHtml(UI.names[r.ch])}</span> ${m.level ? "HIGH" : "LOW"}`];
+        if (m.width) L.push(`<span class="k">pulse</span> ${fmtSec(m.width / S.rate)}`);
+        if (m.period) L.push(`<span class="k">period</span> ${fmtSec(m.period / S.rate)} · ${fmtFreq(S.rate / m.period)}`);
+        if (m.duty != null) L.push(`<span class="k">duty</span> ${(m.duty * 100).toFixed(1)} %`);
+        if (!m.width) L.push(`<span class="k">${m.prev == null && m.next == null ? "no edges" : "open-ended"}</span>`);
+        tt._meas = { ch: r.ch, t: h.s, lines: L };
+        if (S.hover?.row === r) placeTip(tt, null, [lines[0], ...L]);
+      } catch (err) { }
+    }, 60);
+  } else placeTip(tt, e, lines);
+}
+function placeTip(tt, e, lines) {
+  tt.innerHTML = lines.join("<br>");
+  tt.style.display = "block";
+  if (e) { tt._x = e.clientX; tt._y = e.clientY; }
+  const r = wrap.getBoundingClientRect();
+  let x = tt._x - r.left + 16, y = tt._y - r.top + wrap.scrollTop + 14;
+  if (x + tt.offsetWidth > r.width - 8) x = tt._x - r.left - tt.offsetWidth - 16;
+  tt.style.left = x + "px"; tt.style.top = y + "px";
+}
+const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function updateStatusbar() {
+  const h = S.hover;
+  $("#sbCursor").textContent = h?.s != null ? `t ${fmtSec(h.s / S.rate, 3)}` : "—";
+  const { a, b } = S.cursors;
+  $("#sbA").textContent = a != null ? `A ${fmtSec(a / S.rate, 3)}` : "";
+  $("#sbB").textContent = b != null ? `B ${fmtSec(b / S.rate, 3)}` : "";
+  $("#sbDelta").textContent = a != null && b != null ? `Δ ${fmtSec(Math.abs(b - a) / S.rate, 3)}  ·  1/Δ ${fmtFreq(S.rate / Math.abs(b - a))}  ·  ${Math.abs(b - a).toLocaleString()} samples` : "";
+  $("#sbZoom").textContent = S.cap ? `view ${fmtSec((S.V.end - S.V.start) / S.rate, 2)}  ·  ${(spp() / S.rate * 1e9).toFixed(spp() < 1 ? 2 : 0)} ns/px` : "";
+}
+
+// ---------------------------------------------------------------------------
+// keyboard
+// ---------------------------------------------------------------------------
+addEventListener("keydown", (e) => {
+  const tag = document.activeElement?.tagName;
+  if (["INPUT", "SELECT", "TEXTAREA"].includes(tag) || document.querySelector("dialog[open]")) return;
+  const span = S.V.end - S.V.start;
+  const k = e.key;
+  if (k === " ") { e.preventDefault(); doCapture(); }
+  else if (k === "r" || k === "R") toggleRun();
+  else if (k === "f" || k === "F") setView(0, S.n);
+  else if (k === "a" || k === "A") zoomActivity();
+  else if (k === "+" || k === "=") zoomAt(1 / 2);
+  else if (k === "-" || k === "_") zoomAt(2);
+  else if (k === "ArrowLeft") setView(S.V.start - span * .2, S.V.end - span * .2);
+  else if (k === "ArrowRight") setView(S.V.start + span * .2, S.V.end + span * .2);
+  else if (k === "Escape") { S.cursors = { a: null, b: null }; requestDraw(); }
+  else if (k === "t" || k === "T") cycleTheme();
+  else if (k === "[" || k === "]") {
+    const i = S.caps.findIndex((c) => c.id === S.capId);
+    const j = clamp(i + (k === "]" ? 1 : -1), 0, S.caps.length - 1);
+    if (S.caps[j]) { $("#follow").checked = false; selectCapture(S.caps[j].id); }
+  } else if (k === "/") { e.preventDefault(); $("#search").focus(); }
+});
+
+// ---------------------------------------------------------------------------
+// export
+// ---------------------------------------------------------------------------
+const menu = $("#btnExport").parentElement;
+$("#btnExport").onclick = (e) => { e.stopPropagation(); menu.classList.toggle("open"); };
+addEventListener("click", () => menu.classList.remove("open"));
+for (const b of $$("[data-exp]", menu)) b.onclick = async () => {
+  if (b.dataset.scope === "cur" && !S.capId) return toast("no capture selected", "warn");
+  if (!S.caps.length) return toast("no captures", "warn");
+  const body = { fmt: b.dataset.exp, ids: b.dataset.scope === "cur" ? [S.capId] : "all", names: UI.names, decoders: serverDecoders() };
+  toast("exporting…");
+  try {
+    const r = await fetch("/api/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(await r.text());
+    const name = (r.headers.get("Content-Disposition") || "").match(/filename="(.+)"/)?.[1] || `atk.${body.fmt}`;
+    download(await r.blob(), name);
+    toast(`saved ${name}`, "ok");
+  } catch (e) { toast("export failed: " + e.message, "error"); }
+};
+$("#expConsole").onclick = () => download(new Blob([$("#console").innerText]), `atk_console_${Date.now()}.txt`);
+function download(blob, name) {
+  const a = el("a", { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+// ---------------------------------------------------------------------------
+// settings
+// ---------------------------------------------------------------------------
+function syncSettingsForm() {
+  const st = S.status.settings || {};
+  if (document.activeElement && $("#dlgSettings").contains(document.activeElement)) return;
+  $("#setRearm").value = st.rearm || "fast";
+  $("#setKeep").value = st.keep || "all";
+  $("#setKeepCh").value = (st.keep_channels || []).map((c) => c + 1).join(",");
+  $("#setStopAct").checked = !!st.stop_on_activity;
+  $("#setStopAfter").value = st.stop_after || "";
+  $("#setMax").value = st.max_captures || 200;
+}
+function pushSettings() {
+  const ch = $("#setKeepCh").value.split(/[ ,]+/).map((x) => parseInt(x) - 1).filter((x) => x >= 0 && x < NCH);
+  post("/api/settings", { rearm: $("#setRearm").value, keep: $("#setKeep").value, keep_channels: ch,
+    stop_on_activity: $("#setStopAct").checked, stop_after: +$("#setStopAfter").value || 0,
+    max_captures: clamp(+$("#setMax").value || 200, 5, 5000) }).catch((e) => toast(e.message, "error"));
+}
+for (const id of ["setRearm", "setKeep", "setKeepCh", "setStopAct", "setStopAfter", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
+$("#btnSettings").onclick = () => {
+  syncSettingsForm();
+  $("#setTheme").value = UI.theme; $("#setRowH").value = UI.rowH; $("#setFill").checked = UI.fill; $("#setGrid").checked = UI.grid;
+  renderSwatches();
+  $("#dlgSettings").showModal();
+};
+$("#setTheme").onchange = (e) => { UI.theme = e.target.value; saveUI("theme"); applyTheme(); };
+$("#setRowH").onchange = (e) => { UI.rowH = +e.target.value; saveUI("rowH"); relayout(); };
+$("#setFill").onchange = (e) => { UI.fill = e.target.checked; saveUI("fill"); requestDraw(); };
+$("#setGrid").onchange = (e) => { UI.grid = e.target.checked; saveUI("grid"); requestDraw(); };
+function renderSwatches() {
+  const box = $("#accentSwatches"); box.innerHTML = "";
+  for (const c of ACCENTS) box.append(el("button", { type: "button", class: c === UI.accent ? "sel" : "", style: `background:${c}`,
+    onclick: () => { UI.accent = c; saveUI("accent"); applyTheme(); renderSwatches(); } }));
+}
+function cycleTheme() {
+  const cur = document.documentElement.dataset.theme;
+  UI.theme = cur === "dark" ? "light" : "dark"; saveUI("theme"); applyTheme();
+}
+$("#btnTheme").onclick = cycleTheme;
+
+// recordings
+$("#btnRecordings").onclick = async () => {
+  const box = $("#recList"); box.innerHTML = "<div class='muted'>loading…</div>";
+  $("#dlgRec").showModal();
+  try {
+    const recs = await api("/api/recordings");
+    box.innerHTML = "";
+    if (!recs.length) box.append(el("div", { class: "muted" }, "No recordings yet — press Rec, then Run."));
+    for (const r of recs) {
+      const started = r.started ? new Date(r.started * 1000).toLocaleString() : r.name;
+      box.append(el("div", { class: "rec" },
+        el("span", { class: "nm" }, r.name),
+        el("span", { class: "meta" }, `${started} · ${r.captures} captures · ${fmtBytes(r.bytes)}`),
+        el("button", { type: "button", class: "mini", onclick: async () => {
+          try { await post("/api/recordings/load", { name: r.name }); $("#follow").checked = false; $("#dlgRec").close(); toast(`loaded ${r.name}`, "ok"); }
+          catch (e) { toast(e.message, "error"); }
+        } }, "Load")));
+    }
+  } catch (e) { box.innerHTML = ""; box.append(el("div", { class: "muted" }, e.message)); }
+};
+
+// ---------------------------------------------------------------------------
+// resizers
+// ---------------------------------------------------------------------------
+function dragResize(handle, onMove) {
+  handle.addEventListener("mousedown", (e) => {
+    e.preventDefault(); handle.classList.add("dragging");
+    const mv = (ev) => onMove(ev), up = () => { handle.classList.remove("dragging"); removeEventListener("mousemove", mv); removeEventListener("mouseup", up); saveUI("sbw"); saveUI("bph"); };
+    addEventListener("mousemove", mv); addEventListener("mouseup", up);
+  });
+}
+dragResize($("#sbResize"), (e) => { UI.sbw = clamp(e.clientX - 2, 200, 520); document.documentElement.style.setProperty("--sbw", UI.sbw + "px"); });
+dragResize($("#bpResize"), (e) => {
+  const bottomEdge = $("#bottom").getBoundingClientRect().bottom;
+  UI.bph = clamp(bottomEdge - e.clientY, 80, innerHeight * .7); document.documentElement.style.setProperty("--bph", UI.bph + "px");
+});
+
+// ---------------------------------------------------------------------------
+// boot
+// ---------------------------------------------------------------------------
+applyTheme();
+renderChannels();
+renderDecoders();
+relayout();
+connectWS();

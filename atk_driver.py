@@ -1,0 +1,371 @@
+"""
+atk_driver.py — userspace driver for the ATK DL16 Plus logic analyzer (1a86:ffcc).
+
+All USB I/O goes through one libusb1 (usb1) handle:
+  * commands / short responses: synchronous bulk transfers
+  * capture stream: N queued async 16KB IN transfers (the device aborts the capture
+    if the host leaves gaps between reads)
+
+Protocol summary: see CLAUDE.md / boot_sequence.md. Command payloads come from boot.py
+(verbatim from ATK USB captures).
+
+    with ATK() as dev:
+        dev.init()                 # boot (launches+kills ATK only if the FPGA needs it)
+        cap = dev.capture()        # one 10M-sample, 20 MS/s capture → Capture
+        cap = dev.capture()        # re-arms automatically
+"""
+from __future__ import annotations
+
+import os, signal, subprocess, time
+from dataclasses import dataclass, field
+
+import numpy as np
+import usb1
+
+import boot as P  # command payloads + constants
+
+VID, PID = P.VENDOR_ID, P.PRODUCT_ID
+EP_OUT, EP_IN = P.EP_OUT, P.EP_IN
+XFER = 16384
+FRAME, SECTOR, NCH = 2048, 512, 16
+SAMPLE_RATE = 20_000_000
+DEPTH = 10_000_000
+DATA_FRAMES = 9856            # 16 ch × (615 full + 1 short)
+
+ATK_BIN = "/opt/apps/atk-logic/ATK-Logic"
+ATK_LIBS = "/opt/apps/atk-logic/lib"
+ATK_MARKER = "设备连接成功"
+
+
+class ATKError(RuntimeError):
+    pass
+
+
+def log(msg: str):
+    print(msg, flush=True)
+
+
+# ---------------------------------------------------------------------------
+# Stream parsing
+# ---------------------------------------------------------------------------
+
+def frames_words(raw: bytes) -> np.ndarray:
+    """(nframes, 2048) uint8, de-interleaved (16-bit words round-robin over 4 sectors)."""
+    n = len(raw) // FRAME
+    fr = np.frombuffer(raw[:n * FRAME], dtype=np.uint8).reshape(n, 4, SECTOR // 2, 2)
+    return fr.transpose(0, 2, 1, 3).reshape(n, FRAME)
+
+
+def frame_type(raw_frame: bytes) -> int:
+    return raw_frame[0] | raw_frame[1] << 8
+
+
+def split_channels(raw: bytes) -> list[np.ndarray]:
+    """Return 16 packed-bit arrays (uint8, LSB-first), DEPTH/8 bytes each."""
+    w = frames_words(raw)
+    typ = w[:, 0].astype(np.uint16) | (w[:, 1].astype(np.uint16) << 8)
+    ln = w[:, 2].astype(np.uint16) | (w[:, 3].astype(np.uint16) << 8)
+    ch = w[:, 4].astype(np.uint16) | (w[:, 5].astype(np.uint16) << 8)
+    parts: list[list[np.ndarray]] = [[] for _ in range(NCH)]
+    for i in np.nonzero(typ == 0x010A)[0]:
+        c = int(ch[i])
+        if c < NCH:
+            parts[c].append(w[i, 6:6 + int(ln[i]) - 2])   # drop `00 0b` trailer
+    out = []
+    for p in parts:
+        a = np.concatenate(p) if p else np.zeros(0, np.uint8)
+        out.append(a[:DEPTH // 8])
+    return out
+
+
+@dataclass
+class Capture:
+    raw: bytes
+    t_start: float                      # host wall-clock when 0x12 was sent
+    rate: int = SAMPLE_RATE
+    _ch: list | None = field(default=None, repr=False)
+
+    @property
+    def packed(self) -> list[np.ndarray]:
+        if self._ch is None:
+            self._ch = split_channels(self.raw)
+        return self._ch
+
+    @property
+    def nsamples(self) -> int:
+        return min(len(p) for p in self.packed) * 8
+
+    def bits(self, ch: int) -> np.ndarray:
+        return np.unpackbits(self.packed[ch], bitorder="little")
+
+    def samples16(self) -> np.ndarray:
+        """uint16 per sample, bit n = channel n (sigrok logic layout)."""
+        n = self.nsamples
+        s = np.zeros(n, dtype="<u2")
+        for c in range(NCH):
+            s |= self.bits(c)[:n].astype("<u2") << c
+        return s
+
+
+# ---------------------------------------------------------------------------
+# Device
+# ---------------------------------------------------------------------------
+
+class ATK:
+    def __init__(self, n_urbs: int = 32, verbose: bool = True,
+                 rearm: str = "fast", cfg1: bool = True, drain_ms: int = 30):
+        self.n_urbs = n_urbs
+        self.rearm, self.cfg1, self.drain_ms = rearm, cfg1, drain_ms
+        self.verbose = verbose
+        self.ctx: usb1.USBContext | None = None
+        self.h: usb1.USBDeviceHandle | None = None
+        self.state = "closed"          # closed → open → idle (START accepted) → (capturing)
+        self.identity: dict | None = None
+
+    # -- lifecycle ---------------------------------------------------------
+    def __enter__(self):
+        self.open()
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def open(self):
+        self.ctx = usb1.USBContext()
+        self.ctx.open()
+        self.h = self.ctx.openByVendorIDAndProductID(VID, PID, skip_on_error=True)
+        if self.h is None:
+            raise ATKError("analyzer 1a86:ffcc not found (plugged in? udev rule?)")
+        try:
+            if self.h.kernelDriverActive(0):
+                self.h.detachKernelDriver(0)
+        except usb1.USBError:
+            pass
+        self.h.claimInterface(0)
+        self.state = "open"
+
+    def close(self):
+        if self.h:
+            try:
+                if self.state == "capturing":
+                    self._write(P.CMD_STOP)
+                self.h.releaseInterface(0)
+            except usb1.USBError:
+                pass
+            self.h.close()
+        if self.ctx:
+            self.ctx.close()
+        self.h = self.ctx = None
+        self.state = "closed"
+
+    # -- low level ---------------------------------------------------------
+    def _v(self, msg):
+        if self.verbose:
+            log(msg)
+
+    def _write(self, payload: bytes, name: str = ""):
+        self.h.bulkWrite(EP_OUT, payload, timeout=P.WRITE_TIMEOUT)
+        if name:
+            self._v(f"    TX {name:<16} {payload[:8].hex()}")
+
+    def _read(self, size=512, timeout=100) -> bytes | None:
+        try:
+            d = self.h.bulkRead(EP_IN, size, timeout=timeout)
+            return bytes(d) if d else None
+        except usb1.USBErrorTimeout:
+            return None
+
+    def _drain(self, size=512, timeout=100, quiet=2, limit=100000) -> list[bytes]:
+        out, q = [], 0
+        while q < quiet and len(out) < limit:
+            d = self._read(size, timeout)
+            if d is None:
+                q += 1
+            else:
+                out.append(d)
+                q = 0
+        return out
+
+    # -- boot --------------------------------------------------------------
+    def _probe(self, tries=40) -> dict | None:
+        self._drain(512, 50, quiet=2)
+        for _ in range(tries):
+            self._write(P.CMD_PROBE)
+            for d in self._drain(512, 100, quiet=2, limit=20000):
+                ident = P.parse_identity(d)
+                if ident:
+                    return ident
+            time.sleep(0.05)
+        return None
+
+    def boot(self):
+        """Phases 2–6. Leaves the device idle with CMD_START accepted."""
+        self._v("[boot] probe")
+        ident = self._probe()
+        if not ident:
+            raise ATKError("no identity response (FPGA not initialised?)")
+        self.identity = ident
+        self._v(f"    identity rev={ident['revision']} fw={ident['fw_major']}.{ident['fw_minor']}")
+
+        self._write(P.CMD_CFG_0, "CFG_0")
+        self._write(P.CMD_CFG_1, "CFG_1")
+        self._drain(512, 100)
+
+        self._write(P.CMD_FPGA, "FPGA")
+        cap, tail = None, []
+        for d in self._drain(2048, 200, quiet=2, limit=12):
+            if cap is None:
+                cap = P.parse_capability(d)
+            else:
+                tail.append(d)
+        if cap is None:
+            raise ATKError("no capability response to CMD_FPGA")
+        pre_armed = len(tail) > 5
+        self._v(f"    capability ok, pre_armed={pre_armed}")
+
+        if pre_armed:
+            self._write(P.CMD_STOP, "STOP")
+            self._drain(XFER, 200, quiet=2)
+            self._second_session()
+        else:
+            time.sleep(0.3)
+            self._write(P.CMD_PARAM_EF, "PARAM_EF")
+            self._write(P.CMD_PARAM_C9, "PARAM_C9")
+            self._write(P.CMD_START, "START")
+            if not self._drain(512, 200):
+                raise ATKError("CMD_START not acknowledged")
+        self.state = "idle"
+
+    def _second_session(self, settle=1.72):
+        """ATK's re-arm after STOP (observed in atk_live_capture.pcapng)."""
+        self._write(P.CMD_START_A, "START_A")
+        self._drain(512, 100, quiet=1)
+        time.sleep(settle)
+        self._write(P.CMD_CFG_1, "CFG_1")
+        self._drain(512, 100)
+        self._write(P.CMD_PARAM_EF, "PARAM_EF")
+        self._write(P.CMD_PARAM_C9, "PARAM_C9")
+        self._write(P.CMD_TYPE_18, "TYPE_18")
+        time.sleep(0.03)
+        self._write(P.CMD_START, "START")
+        if not self._drain(512, 200):
+            raise ATKError("CMD_START (re-arm) not acknowledged")
+
+    def init(self, allow_atk: bool = True):
+        """Boot; if the FPGA isn't initialised (no probe answer), run ATK once and retry."""
+        try:
+            self.boot()
+            return
+        except ATKError as e:
+            if not allow_atk:
+                raise
+            self._v(f"[init] {e} — initialising FPGA via ATK-Logic")
+        self.close()
+        run_atk_init()
+        time.sleep(0.5)
+        self.open()
+        self.boot()
+
+    # -- capture -----------------------------------------------------------
+    def capture(self, timeout: float = 5.0, rearm: str | None = None,
+                cfg1: bool | None = None, drain_ms: int | None = None) -> Capture:
+        """One full capture (DEPTH samples/channel at SAMPLE_RATE), then return to idle.
+        rearm: "fast" = STOP only (≈0.65 s/capture), "full" = ATK's second-session
+               sequence (≈3.5 s/capture, closest to the vendor app)."""
+        rearm = rearm or self.rearm
+        cfg1 = self.cfg1 if cfg1 is None else cfg1
+        dm = drain_ms or self.drain_ms
+        if self.state != "idle":
+            raise ATKError(f"device not idle (state={self.state})")
+        if cfg1:
+            self._write(P.CMD_CFG_1, "CFG_1")
+            self._drain(512, dm, quiet=1)
+        self._write(P.CMD_SAMPLE_RATE, "SAMPLE_RATE")
+
+        chunks: list[bytes] = []
+        st = {"data": 0, "done": False, "pending": 0, "resubmit": True, "err": 0}
+
+        def cb(t):
+            s = t.getStatus()
+            if s == usb1.TRANSFER_COMPLETED:
+                n = t.getActualLength()
+                if n:
+                    buf = bytes(t.getBuffer()[:n])
+                    chunks.append(buf)
+                    for o in range(0, n - FRAME + 1, FRAME):
+                        ty = buf[o] | buf[o + 1] << 8
+                        if ty == 0x010A:
+                            st["data"] += 1
+                        elif ty == 0x060A and st["data"]:
+                            st["done"] = True
+            elif s != usb1.TRANSFER_CANCELLED:
+                st["err"] += 1
+            if st["resubmit"] and not st["done"] and s in (usb1.TRANSFER_COMPLETED,
+                                                           usb1.TRANSFER_TIMED_OUT):
+                t.submit()
+            else:
+                st["pending"] -= 1
+
+        xfers = []
+        for _ in range(self.n_urbs):
+            t = self.h.getTransfer()
+            t.setBulk(EP_IN, XFER, callback=cb, timeout=0)
+            t.submit()
+            xfers.append(t)
+        st["pending"] = len(xfers)
+        time.sleep(0.01)
+
+        self.state = "capturing"
+        t0 = time.time()
+        self._write(P.CMD_TRIGGER_CFG, "TRIGGER_CFG")
+        end = time.monotonic() + timeout
+        while not st["done"] and time.monotonic() < end:
+            self.ctx.handleEventsTimeout(tv=0.02)
+        st["resubmit"] = False
+        for t in xfers:
+            try:
+                t.cancel()
+            except usb1.USBError:
+                pass
+        e2 = time.monotonic() + 1
+        while st["pending"] > 0 and time.monotonic() < e2:
+            self.ctx.handleEventsTimeout(tv=0.02)
+
+        raw = b"".join(chunks)
+        self._v(f"    stream {len(raw)} B, {st['data']} data frames, "
+                f"{time.time() - t0:.2f}s, errors={st['err']}")
+
+        # stop + return to idle
+        self._write(P.CMD_STOP, "STOP")
+        self._drain(XFER, dm, quiet=2)
+        if rearm == "full":
+            self._second_session()
+        self.state = "idle"
+
+        if st["data"] < DATA_FRAMES:
+            raise ATKError(f"incomplete capture: {st['data']}/{DATA_FRAMES} data frames")
+        return Capture(raw=raw, t_start=t0)
+
+
+def run_atk_init(timeout=30):
+    """Launch ATK-Logic until it reports the device connected, then SIGKILL it
+    (SIGKILL keeps the FPGA initialised)."""
+    env = dict(os.environ, LD_LIBRARY_PATH=ATK_LIBS)
+    p = subprocess.Popen([ATK_BIN], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         env=env, text=True, bufsize=1)
+    end = time.monotonic() + timeout
+    try:
+        while time.monotonic() < end:
+            line = p.stdout.readline()
+            if ATK_MARKER in line:
+                log(f"[init] ATK: {line.strip()}")
+                return
+            if p.poll() is not None:
+                break
+        raise ATKError("ATK-Logic did not connect to the device")
+    finally:
+        try:
+            os.kill(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        p.wait()
