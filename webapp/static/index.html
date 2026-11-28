@@ -31,8 +31,8 @@
       <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.5"/></svg><span>Rec</span></button>
   </div>
 
-  <div class="fixed" title="Sample rate and depth are fixed until the command checksum is solved">
-    <span>20 MS/s</span><span>10 M samples</span><span>500 ms</span>
+  <div class="fixed" id="acqInfo" title="Acquisition settings — click to change">
+    <span id="acqRate">20 MS/s</span><span id="acqDepth">10 M samples</span><span id="acqDur">500 ms</span>
   </div>
 
   <div class="runstats" id="runStats"></div>
@@ -171,6 +171,10 @@
     <div class="grid2">
       <fieldset>
         <legend>Acquisition</legend>
+        <label>Sample rate
+          <select id="setRate"></select></label>
+        <label>Capture length (ms) <input id="setDurMs" type="number" min="0.01" step="any"></label>
+        <label>Input threshold (V) <input id="setThr" type="number" min="-5" max="5" step="0.1"></label>
         <label>Re-arm mode
           <select id="setRearm">
             <option value="fast">fast — STOP only (~0.65 s/capture)</option>
@@ -198,7 +202,7 @@
         <label class="chk"><input type="checkbox" id="setGrid" checked> grid lines</label>
       </fieldset>
     </div>
-    <p class="muted small">Sample rate (20 MS/s) and depth (10 M samples = 500 ms) are fixed: changing them needs the device's command checksum, which isn't solved yet.</p>
+    <p class="muted small">Up to 20 MS/s the data streams in real time; faster rates are buffered in the analyzer's 3.5 Gbit memory (max ≈ 218 M samples per channel) and transferred afterwards, so each capture takes longer. All 16 channels are recorded at every rate.</p>
     <div class="dlg-actions"><button value="ok" class="primary">Done</button></div>
   </form>
 </dialog>

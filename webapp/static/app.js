@@ -158,7 +158,8 @@ function connectWS() {
 // ---------------------------------------------------------------------------
 function setStatus(st) {
   S.status = { ...S.status, ...st };
-  if (st.rate) S.rate = st.rate;
+  if (st.rate && !S.cap) S.rate = st.rate;
+  renderAcq();
   const s = S.status;
   const pill = $("#devPill");
   pill.dataset.s = s.state;
@@ -177,6 +178,15 @@ function setStatus(st) {
   $("#btnConnect").textContent = s.state === "ready" || s.state === "capturing" ? "Reconnect" : "Connect";
   renderStats(s.stats);
   syncSettingsForm();
+}
+const fmtRate = (hz) => hz >= 1e6 ? `${hz / 1e6} MS/s` : `${hz / 1e3} kS/s`;
+const fmtCount = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(2)} M` : n >= 1e3 ? `${+(n / 1e3).toFixed(1)} k` : `${n}`;
+function renderAcq() {
+  const st = S.status.settings || {};
+  if (!st.sample_rate) return;
+  $("#acqRate").textContent = fmtRate(st.sample_rate);
+  $("#acqDepth").textContent = `${fmtCount(st.depth)} samples`;
+  $("#acqDur").textContent = fmtSec(st.depth / st.sample_rate, 0).replace(/\.0+ /, " ");
 }
 function renderStats(st) {
   if (!st) return;
@@ -386,6 +396,7 @@ function selectCapture(id, keepView = true) {
   if (!meta) return;
   const first = !S.cap;
   S.capId = id; S.cap = meta; S.n = meta.n; S.cache = null;
+  if (meta.rate) S.rate = meta.rate;
   S.ann = []; S.annByRow = {}; S.annFor = null;
   if (first || !keepView) { S.V = { start: 0, end: S.n }; }
   S.V.end = Math.min(S.V.end, S.n);
@@ -508,7 +519,7 @@ function consoleAppend(meta, ann) {
     delete CON.open[row];
   };
   for (const a of ann) {
-    const t = meta.t + a.s / S.rate;
+    const t = meta.t + a.s / (meta.rate || S.rate);
     const o = (CON.open[a.row] ??= { t, text: "", last: a.e });
     if (!o.text) o.t = t;
     if (uartRows.has(a.row)) {
@@ -1109,14 +1120,29 @@ function syncSettingsForm() {
   $("#setStopAct").checked = !!st.stop_on_activity;
   $("#setStopAfter").value = st.stop_after || "";
   $("#setMax").value = st.max_captures || 200;
+  const rates = S.status.rates || [];
+  const sel = $("#setRate");
+  if (sel.options.length !== rates.length) {
+    sel.innerHTML = "";
+    for (const r of rates) sel.append(el("option", { value: r }, fmtRate(r) + (r > 20e6 ? "  (buffered)" : "")));
+  }
+  if (st.sample_rate) {
+    sel.value = st.sample_rate;
+    $("#setDurMs").value = +(st.depth / st.sample_rate * 1000).toPrecision(6);
+    $("#setThr").value = st.threshold_v;
+  }
 }
 function pushSettings() {
   const ch = $("#setKeepCh").value.split(/[ ,]+/).map((x) => parseInt(x) - 1).filter((x) => x >= 0 && x < NCH);
-  post("/api/settings", { rearm: $("#setRearm").value, keep: $("#setKeep").value, keep_channels: ch,
+  const rate = +$("#setRate").value || 20e6;
+  const ms = Math.max(0.01, +$("#setDurMs").value || 500);
+  post("/api/settings", { sample_rate: rate, depth: Math.round(rate * ms / 1000), threshold_v: +$("#setThr").value,
+    rearm: $("#setRearm").value, keep: $("#setKeep").value, keep_channels: ch,
     stop_on_activity: $("#setStopAct").checked, stop_after: +$("#setStopAfter").value || 0,
     max_captures: clamp(+$("#setMax").value || 200, 5, 5000) }).catch((e) => toast(e.message, "error"));
 }
-for (const id of ["setRearm", "setKeep", "setKeepCh", "setStopAct", "setStopAfter", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
+for (const id of ["setRate", "setDurMs", "setThr", "setRearm", "setKeep", "setKeepCh", "setStopAct", "setStopAfter", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
+$("#acqInfo").onclick = () => $("#btnSettings").click();
 $("#btnSettings").onclick = () => {
   syncSettingsForm();
   $("#setTheme").value = UI.theme; $("#setRowH").value = UI.rowH; $("#setFill").checked = UI.fill; $("#setGrid").checked = UI.grid;

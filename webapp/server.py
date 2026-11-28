@@ -28,8 +28,9 @@ if _ROOT not in _sys.path:                      # allow `python3 webapp/server.p
 
 from atk import driver as D
 from atk import analysis as A
-from atk.recordings import (Cap, save_capture, load_capture_file, list_recordings,
-                            REC_DIR, RATE, DEFAULT_NAMES)
+from atk import protocol as P
+from atk.recordings import (Cap, save_capture, load_capture_file, load_capture_rate,
+                            list_recordings, REC_DIR, RATE, DEFAULT_NAMES)
 
 HERE = os.path.dirname(os.path.abspath(__file__))          # webapp/
 WEB_DIR = os.path.join(HERE, "static")
@@ -47,9 +48,9 @@ class Store:
         self.max_caps = max_caps
         self.decode_cache: "collections.OrderedDict[tuple, list]" = collections.OrderedDict()
 
-    def add(self, t, signals, seq, gap_ms=None, session=None) -> tuple[Cap, list[int]]:
+    def add(self, t, signals, seq, gap_ms=None, session=None, rate=RATE) -> tuple[Cap, list[int]]:
         with self.lock:
-            cap = Cap(self.next_id, t, signals, seq, gap_ms, session)
+            cap = Cap(self.next_id, t, signals, seq, gap_ms, session, rate)
             self.next_id += 1
             self.caps[cap.id] = cap
             dropped = []
@@ -79,7 +80,7 @@ class Store:
             if key in self.decode_cache:
                 self.decode_cache.move_to_end(key)
                 return self.decode_cache[key]
-        ann = A.run_decoders(cap.signals, RATE, decoders)
+        ann = A.run_decoders(cap.signals, cap.rate, decoders)
         with self.lock:
             self.decode_cache[key] = ann
             while len(self.decode_cache) > 256:
@@ -107,7 +108,8 @@ class Worker(threading.Thread):
         self.last_end: float | None = None
         self.settings = {"rearm": "fast", "keep": "all", "keep_channels": [],
                          "stop_after": 0, "stop_on_activity": False, "max_captures": 200,
-                         "urbs": 32}
+                         "urbs": 32, "sample_rate": D.SAMPLE_RATE, "depth": D.DEPTH,
+                         "threshold_v": P.DEFAULT_THRESHOLD_V}
         self.stats = {"captures": 0, "skipped": 0, "errors": 0, "cycle_s": None,
                       "coverage": None, "run_start": None, "run_captures": 0}
         self._stop = threading.Event()
@@ -121,7 +123,8 @@ class Worker(threading.Thread):
         return {"state": self.state, "message": self.message, "identity": self.identity,
                 "continuous": self.continuous, "recording": self.recording,
                 "rec_count": self.rec_count, "settings": self.settings, "stats": self.stats,
-                "rate": RATE, "depth": D.DEPTH}
+                "rate": self.settings["sample_rate"], "depth": self.settings["depth"],
+                "rates": sorted(P.SAMPLE_RATES.values())}
 
     def _push_status(self):
         self.srv.publish({"type": "status", **self.status()})
@@ -182,9 +185,19 @@ class Worker(threading.Thread):
                 self.srv.log("continuous capture stopped")
             self._push_status()
         elif cmd == "settings":
+            try:
+                kw = self._validate(kw)
+            except ValueError as e:
+                self.srv.log(f"settings rejected: {e}", "error")
+                self._push_status()
+                return
             for k, v in kw.items():
                 if k in self.settings:
                     self.settings[k] = v
+            if self.dev:
+                self.dev.depth = int(self.settings["depth"])
+                self.dev.sample_rate = int(self.settings["sample_rate"])
+                self.dev.threshold_v = float(self.settings["threshold_v"])
             self.srv.store.max_caps = int(self.settings["max_captures"])
             if self.dev:
                 self.dev.rearm = self.settings["rearm"]
@@ -194,7 +207,8 @@ class Worker(threading.Thread):
                 name = datetime.now().strftime("%Y%m%d-%H%M%S")
                 path = os.path.join(REC_DIR, name)
                 os.makedirs(path, exist_ok=True)
-                json.dump({"started": time.time(), "rate": RATE, "depth": D.DEPTH,
+                json.dump({"started": time.time(), "rate": self.settings["sample_rate"],
+                           "depth": self.settings["depth"],
                            "names": kw.get("names") or DEFAULT_NAMES},
                           open(os.path.join(path, "session.json"), "w"))
                 self.recording, self.rec_count = path, 0
@@ -204,6 +218,23 @@ class Worker(threading.Thread):
                     self.srv.log(f"recording stopped ({self.rec_count} captures saved)")
                 self.recording = None
             self._push_status()
+
+    @staticmethod
+    def _validate(kw: dict) -> dict:
+        kw = dict(kw)
+        if "sample_rate" in kw:
+            kw["sample_rate"] = int(kw["sample_rate"])
+            if kw["sample_rate"] not in P.RATE_INDEX:
+                raise ValueError(f"unsupported sample rate {kw['sample_rate']}")
+        if "depth" in kw:
+            kw["depth"] = max(8, -(-int(kw["depth"]) // 8) * 8)
+            if kw["depth"] * D.NCH > 3_500_000_000:
+                raise ValueError("depth too large (max ≈ 218 M samples per channel)")
+        if "threshold_v" in kw:
+            kw["threshold_v"] = round(float(kw["threshold_v"]), 1)
+            if not -5 <= kw["threshold_v"] <= 5:
+                raise ValueError("threshold must be within ±5 V")
+        return kw
 
     def _ensure(self) -> bool:
         if self.state == "ready":
@@ -221,7 +252,9 @@ class Worker(threading.Thread):
         self._set("connecting", "booting analyzer…")
         try:
             dev = D.ATK(n_urbs=int(self.settings["urbs"]), verbose=False,
-                        rearm=self.settings["rearm"])
+                        rearm=self.settings["rearm"], depth=int(self.settings["depth"]),
+                        sample_rate=int(self.settings["sample_rate"]),
+                        threshold_v=float(self.settings["threshold_v"]))
             dev.open()
             dev.init(allow_atk=allow_atk)
             self.dev, self.identity = dev, dev.identity
@@ -257,7 +290,7 @@ class Worker(threading.Thread):
         self.state = "ready"
 
         sigs = A.signals_from_packed(c.packed)
-        dur = sigs[0].n / RATE
+        dur = sigs[0].n / c.rate
         gap = None if self.last_end is None else max(0.0, (c.t_start - self.last_end) * 1e3)
         self.last_end = c.t_start + dur
         self.seq += 1
@@ -277,7 +310,8 @@ class Worker(threading.Thread):
             self.srv.publish({"type": "skipped", "seq": self.seq, "stats": self.stats})
         else:
             cap, dropped = self.srv.store.add(c.t_start, sigs, self.seq, gap,
-                                              os.path.basename(self.recording) if self.recording else None)
+                                              os.path.basename(self.recording) if self.recording else None,
+                                              c.rate)
             if self.recording:
                 try:
                     save_capture(self.recording, cap)
@@ -429,8 +463,8 @@ class Server:
         cap = self.store.get(int(req.match_info["id"]))
         chans = [int(x) for x in req.query.get("ch", ",".join(map(str, range(D.NCH)))).split(",") if x != ""]
         def work():
-            return {"id": cap.id, "seq": cap.seq, "t": cap.t, "rate": RATE, "samples": cap.signals[0].n,
-                    "channels": {c: cap.signals[c].stats(RATE) for c in chans}}
+            return {"id": cap.id, "seq": cap.seq, "t": cap.t, "rate": cap.rate, "samples": cap.signals[0].n,
+                    "channels": {c: cap.signals[c].stats(cap.rate) for c in chans}}
         return web.json_response(await self.run_blocking(work))
 
     async def h_edges(self, req):
@@ -440,7 +474,7 @@ class Server:
         start = int(float(q.get("start", 0)))
         end = int(float(q.get("end", s.n)))
         limit = max(1, min(100_000, int(q.get("limit", 2000))))
-        return web.json_response({"id": cap.id, "rate": RATE, **s.edges_between(start, end, limit)})
+        return web.json_response({"id": cap.id, "rate": cap.rate, **s.edges_between(start, end, limit)})
 
     async def h_decode(self, req):
         cap = self.store.get(int(req.match_info["id"]))
@@ -457,17 +491,20 @@ class Server:
         if not caps:
             raise web.HTTPBadRequest(text="no captures")
         stamp = datetime.fromtimestamp(caps[0].t).strftime("%Y%m%d-%H%M%S")
+        rate = caps[0].rate
+        if fmt in ("sr", "vcd") and any(c.rate != rate for c in caps):
+            raise web.HTTPBadRequest(text="captures use different sample rates — export them separately")
 
         def work():
             if fmt == "sr":
-                return A.export_sr(caps, names, RATE), "application/zip", "sr"
+                return A.export_sr(caps, names, rate), "application/zip", "sr"
             if fmt == "vcd":
-                return A.export_vcd(caps, names, RATE), "text/plain", "vcd"
+                return A.export_vcd(caps, names, rate), "text/plain", "vcd"
             if fmt == "csv":
                 rows = []
                 for c in caps:
                     for a in self.store.decode(c, b.get("decoders", [])):
-                        rows.append((c.id, c.t + a["s"] / RATE, a["s"], a["s"] / RATE,
+                        rows.append((c.id, c.t + a["s"] / c.rate, a["s"], a["s"] / c.rate,
                                      a["row"], a["text"], a.get("val"), a["kind"]))
                 return A.export_csv(rows), "text/csv", "csv"
             raise ValueError(fmt)
@@ -492,10 +529,11 @@ class Server:
             prev_end = None
             for f in files:
                 t, sigs = load_capture_file(f)
+                rate = load_capture_rate(f)
                 seq = int(os.path.basename(f)[4:10])
                 gap = None if prev_end is None else max(0.0, (t - prev_end) * 1e3)
-                prev_end = t + sigs[0].n / RATE
-                self.store.add(t, sigs, seq, gap, name)
+                prev_end = t + sigs[0].n / rate
+                self.store.add(t, sigs, seq, gap, name, rate)
             return len(files)
         n = await self.run_blocking(work)
         self.log(f"loaded recording {name} ({n} captures)")

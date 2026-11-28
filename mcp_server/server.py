@@ -47,8 +47,11 @@ Controls an ALIENTEK ATK DL16 Plus 16-channel USB logic analyzer.
 
 Facts:
 - Channels are numbered 1-16 in every tool (CH01 = header pin 0 … CH16 = pin 15).
-- Sample rate is fixed at 20 MS/s; one capture = 10 M samples = 500 ms on all 16 channels.
-- Continuous capture records ~500 ms out of every ~650 ms (gaps between captures).
+- Acquisition is configurable with configure_acquisition(): sample rate 1–500 MHz (all 16
+  channels), capture length, input threshold. Default 20 MHz × 500 ms, 1.6 V.
+- Up to 20 MHz data streams in real time; faster rates are buffered on the device (max
+  ≈ 218 M samples per channel) so each capture takes longer.
+- Continuous capture at the default settings records ~500 ms out of every ~650 ms.
 - Captures are shared with the web UI (same server); capture_id defaults to the newest.
 
 Typical flow: capture() → look at the activity summary → channel_stats() / read_waveform()
@@ -249,6 +252,14 @@ def ft(s: float) -> str:
     return f"{s:.3f} s"
 
 
+def rate_of(meta: dict) -> float:
+    return float(meta.get("rate") or 20_000_000)
+
+
+def fr(hz: float) -> str:
+    return f"{hz / 1e6:g} MS/s" if hz >= 1e6 else f"{hz / 1e3:g} kS/s"
+
+
 def ff(hz: float) -> str:
     return f"{hz / 1e6:.4g} MHz" if hz >= 1e6 else f"{hz / 1e3:.4g} kHz" if hz >= 1e3 else f"{hz:.4g} Hz"
 
@@ -257,15 +268,16 @@ def wall(t: float) -> str:
     return datetime.fromtimestamp(t).strftime("%H:%M:%S.%f")[:-3]
 
 
-def baud_guess(min_pulse_s: float) -> int | None:
+def baud_guess(min_pulse_s: float, sample_period_s: float = 0.0) -> int | None:
+    """Nearest standard baud rate whose bit time matches the shortest pulse, allowing 6 %
+    plus one sample period of quantisation."""
     if not min_pulse_s:
         return None
-    b = 1 / min_pulse_s
-    best = min(STD_BAUDS, key=lambda x: abs(x - b) / x)
-    return best if abs(best - b) / best < 0.06 else None
+    best = min(STD_BAUDS, key=lambda x: abs(1 / x - min_pulse_s))
+    return best if abs(1 / best - min_pulse_s) <= 0.06 / best + sample_period_s else None
 
 
-def describe_channel(c: int, s: dict) -> str:
+def describe_channel(c: int, s: dict, rate: float = 20e6) -> str:
     name = f"CH{c + 1:02d}"
     if not s["edges"]:
         return f"{name}: idle {'HIGH' if s['initial_level'] else 'LOW'}"
@@ -274,7 +286,7 @@ def describe_channel(c: int, s: dict) -> str:
         parts.append(f"periodic {ff(s['frequency_hz'])}" + (f", duty {s['duty_cycle'] * 100:.1f} %" if "duty_cycle" in s else ""))
     if "min_pulse_s" in s:
         parts.append(f"min pulse {ft(s['min_pulse_s'])}")
-        b = baud_guess(s["min_pulse_s"])
+        b = baud_guess(s["min_pulse_s"], 1 / rate)
         if b and not s.get("periodic"):
             parts.append(f"looks like UART ~{b} baud (idle {'high' if s['initial_level'] else 'low'})")
     parts.append(f"activity {ft(s['first_edge_s'])} → {ft(s['last_edge_s'])}")
@@ -288,11 +300,11 @@ async def capture_summary(meta: dict, channels: list[int] | None = None) -> str:
     active = [c for c in want if chs[c]["edges"]]
     idle_hi = [c for c in want if not chs[c]["edges"] and chs[c]["initial_level"]]
     idle_lo = [c for c in want if not chs[c]["edges"] and not chs[c]["initial_level"]]
-    lines = [f"Capture id {meta['id']} (#{meta['seq']}) at {wall(meta['t'])} — {meta['dur'] * 1e3:.0f} ms @ 20 MS/s"
+    lines = [f"Capture id {meta['id']} (#{meta['seq']}) at {wall(meta['t'])} — {meta['dur'] * 1e3:.0f} ms @ {fr(rate_of(meta))}"
              + (f", {meta['gap_ms']:.0f} ms after the previous capture" if meta.get("gap_ms") else "")]
     if active:
         lines.append("Active channels:")
-        lines += ["  " + describe_channel(c, chs[c]) for c in active]
+        lines += ["  " + describe_channel(c, chs[c], rate_of(meta)) for c in active]
     else:
         lines.append("No activity on the requested channels.")
     rng = lambda cs: ", ".join(f"CH{c + 1:02d}" for c in cs)
@@ -348,7 +360,8 @@ async def analyzer_status() -> str:
     s = st.get("stats") or {}
     lines = [f"State: {st['state']}" + (f" ({st['message']})" if st.get("message") else ""),
              f"Device: ATK DL16 Plus" + (f", revision {idt.get('revision')}, firmware {idt.get('fw_major')}.{idt.get('fw_minor')}" if idt else ""),
-             "Acquisition: 16 channels, 20 MS/s, 10 M samples = 500 ms per capture (fixed)",
+             f"Acquisition: 16 channels, {fr(st['settings']['sample_rate'])}, {st['settings']['depth']:,} samples "
+             f"= {ft(st['settings']['depth'] / st['settings']['sample_rate'])} per capture, threshold {st['settings']['threshold_v']} V",
              f"Continuous run: {'ON' if st['continuous'] else 'off'} · recording to disk: {st['recording'] or 'off'}",
              f"Captures in memory: {len(caps)}" + (f" (ids {caps[0]['id']}…{caps[-1]['id']})" if caps else ""),
              f"Stats: {s.get('captures', 0)} captures, {s.get('skipped', 0)} skipped, {s.get('errors', 0)} errors"
@@ -379,8 +392,40 @@ async def capture(channels: list[int] | None = None) -> str:
     last = caps[-1]["id"] if caps else 0
     if not st["continuous"]:
         await post("/api/capture")
-    meta = await wait_new_capture(last, 20)
+    acq = st["settings"]
+    wait = 10 + 1.5 * (acq["depth"] / acq["sample_rate"] + acq["depth"] * 2 / 30e6)
+    meta = await wait_new_capture(last, wait)
     return await capture_summary(meta, channels)
+
+
+@mcp.tool()
+async def configure_acquisition(sample_rate_mhz: float | None = None, duration_ms: float | None = None,
+                                threshold_v: float | None = None) -> str:
+    """Set the acquisition for subsequent captures. sample_rate_mhz: one of 1, 2, 4, 5, 10, 20,
+    25, 40, 50, 100, 200, 250, 500 (all 16 channels at every rate). duration_ms: capture length
+    (depth = rate × duration; max ≈ 218 M samples per channel). threshold_v: input threshold,
+    −5 … +5 V (1.6 V suits 3.3 V logic). Omitted values are kept."""
+    st = (await status())["settings"]
+    rate = int(round(sample_rate_mhz * 1e6)) if sample_rate_mhz is not None else int(st["sample_rate"])
+    allowed = (await status()).get("rates") or []
+    if allowed and rate not in allowed:
+        raise ToolError(f"unsupported sample rate {sample_rate_mhz} MHz; choose from "
+                        f"{', '.join(f'{r / 1e6:g}' for r in allowed)}")
+    dur = duration_ms if duration_ms is not None else st["depth"] / st["sample_rate"] * 1e3
+    depth = max(8, int(round(rate * dur / 1e3)))
+    if depth * NCH > 3_500_000_000:
+        raise ToolError(f"{dur} ms at {rate / 1e6:g} MHz exceeds the device buffer (≈218 M samples/channel)")
+    body = {"sample_rate": rate, "depth": depth}
+    if threshold_v is not None:
+        body["threshold_v"] = threshold_v
+    await post("/api/settings", body)
+    await asyncio.sleep(0.3)
+    new = (await status())["settings"]
+    if new["sample_rate"] != rate:
+        raise ToolError("settings were rejected by the backend — see analyzer_status / the web UI log")
+    note = " (buffered on the device — captures take longer)" if rate > 20_000_000 else ""
+    return (f"Acquisition: {fr(new['sample_rate'])}, {new['depth']:,} samples per channel = "
+            f"{ft(new['depth'] / new['sample_rate'])}, threshold {new['threshold_v']} V{note}")
 
 
 @mcp.tool()
@@ -460,7 +505,7 @@ async def channel_stats(capture_id: int | None = None, channels: list[int] | Non
     lines = [f"Capture id {meta['id']} at {wall(meta['t'])}"]
     for k, s in st["channels"].items():
         c = int(k)
-        lines.append(describe_channel(c, s))
+        lines.append(describe_channel(c, s, rate_of(meta)))
         if s["edges"]:
             detail = {key: (ft(v) if key.endswith("_s") else round(v, 4) if isinstance(v, float) else v)
                       for key, v in s.items() if key not in ("edges",)}
@@ -497,13 +542,13 @@ async def decode(protocol: Literal["uart", "spi", "i2c"], capture_id: int | None
         if detail:
             for a in ann[:1000]:
                 v = a.get("val")
-                out.append(f"  {a['s'] / 20e6 * 1e3:10.4f} ms  {a['row']:<10} {a['text']:<8}"
+                out.append(f"  {a['s'] / rate_of(meta) * 1e3:10.4f} ms  {a['row']:<10} {a['text']:<8}"
                            + (f" 0x{v:02X}" if v is not None else "") + (f"  ({a['err']})" if a.get("err") else ""))
             if len(ann) > 1000:
                 out.append(f"  … {len(ann) - 1000} more")
         elif protocol == "uart" and (fmt or "ascii") == "ascii":
             for row, text in uart_text(ann).items():
-                out.append(f"  {row} (first byte at {ann[0]['s'] / 20e6 * 1e3:.3f} ms):")
+                out.append(f"  {row} (first byte at {ann[0]['s'] / rate_of(meta) * 1e3:.3f} ms):")
                 if len(text) > 3000:
                     text = text[:3000] + f" … ({len(text) - 3000} more chars)"
                 out += ["    " + l for l in text.rstrip("\n").split("\n")]
@@ -554,7 +599,7 @@ async def uart_monitor(channel: int, baud: int = 115200, duration_s: float = 5, 
                 for a in ann:
                     v = a.get("val")
                     if t_line is None:
-                        t_line = meta["t"] + a["s"] / 20e6
+                        t_line = meta["t"] + a["s"] / rate_of(meta)
                     if v == 10:
                         lines.append(f"{wall(t_line)}  {partial}")
                         partial, t_line = "", None
@@ -595,13 +640,13 @@ async def read_waveform(capture_id: int | None = None, channels: list[int] | Non
             end_ms = (b + pad) * 1e3 if end_ms is None else end_ms
         else:
             start_ms, end_ms = start_ms or 0.0, end_ms or meta["dur"] * 1e3
-    s0 = max(0, int(start_ms * 20e3))
-    s1 = min(meta["n"], int(end_ms * 20e3))
+    s0 = max(0, int(start_ms * rate_of(meta) / 1e3))
+    s1 = min(meta["n"], int(end_ms * rate_of(meta) / 1e3))
     if s1 <= s0:
         raise ToolError("end_ms must be after start_ms")
     w = await get(f"/api/captures/{meta['id']}/wave", start=s0, end=s1, px=width, ch=",".join(map(str, want)))
     col = (s1 - s0) / width
-    out = [f"Capture id {meta['id']}  {ft(s0 / 20e6)} → {ft(s1 / 20e6)}  ({ft(col / 20e6)} per character)"]
+    out = [f"Capture id {meta['id']}  {ft(s0 / rate_of(meta))} → {ft(s1 / rate_of(meta))}  ({ft(col / rate_of(meta))} per character)"]
     for c in want:
         d = w["ch"][str(c)]
         if "b" in d:
@@ -622,7 +667,7 @@ async def read_waveform(capture_id: int | None = None, channels: list[int] | Non
         out.append(f"CH{c + 1:02d} {row}")
     ruler = [" "] * width
     for frac in (0, 0.5, 1):
-        lab = ft((s0 + (s1 - s0) * frac) / 20e6)
+        lab = ft((s0 + (s1 - s0) * frac) / rate_of(meta))
         pos = min(width - len(lab), int(frac * (width - 1)))
         ruler[pos:pos + len(lab)] = lab
     out.append("     " + "".join(ruler))
@@ -631,19 +676,21 @@ async def read_waveform(capture_id: int | None = None, channels: list[int] | Non
 
 @mcp.tool()
 async def get_edges(channel: int, capture_id: int | None = None, start_ms: float = 0,
-                    end_ms: float = 500, limit: int = 200) -> str:
+                    end_ms: float | None = None, limit: int = 200) -> str:
     """Exact transition times of one channel within a window (times in µs from capture
     start, and the level after each edge). Use for precise timing analysis."""
     meta = await resolve_capture(capture_id)
-    r = await get(f"/api/captures/{meta['id']}/edges", ch=ch_ok(channel), start=int(start_ms * 20e3),
-                  end=int(end_ms * 20e3), limit=max(1, min(5000, limit)))
+    if end_ms is None:
+        end_ms = meta["dur"] * 1e3
+    r = await get(f"/api/captures/{meta['id']}/edges", ch=ch_ok(channel), start=int(start_ms * rate_of(meta) / 1e3),
+                  end=int(end_ms * rate_of(meta) / 1e3), limit=max(1, min(5000, limit)))
     lines = [f"CH{channel:02d}, capture id {meta['id']}, {start_ms} → {end_ms} ms: level at start "
              f"{'HIGH' if r['level_at_start'] else 'LOW'}, {r['total_in_range']} edges"
              + (f" (showing first {len(r['edges'])})" if r["truncated"] else "")]
     prev = None
     for e, lv in zip(r["edges"], r["levels_after"]):
-        dt = f"  (+{ft((e - prev) / 20e6)})" if prev is not None else ""
-        lines.append(f"  {e / 20:12.2f} µs  → {'HIGH' if lv else 'LOW '}{dt}")
+        dt = f"  (+{ft((e - prev) / rate_of(meta))})" if prev is not None else ""
+        lines.append(f"  {e / rate_of(meta) * 1e6:12.2f} µs  → {'HIGH' if lv else 'LOW '}{dt}")
         prev = e
     return "\n".join(lines)
 
@@ -653,12 +700,12 @@ async def measure(channel: int, time_ms: float, capture_id: int | None = None) -
     """Measure one channel around a point in time: current level, width of the pulse under
     that point, period, frequency and duty cycle."""
     meta = await resolve_capture(capture_id)
-    m = await get(f"/api/captures/{meta['id']}/measure", ch=ch_ok(channel), t=int(time_ms * 20e3))
+    m = await get(f"/api/captures/{meta['id']}/measure", ch=ch_ok(channel), t=int(time_ms * rate_of(meta) / 1e3))
     parts = [f"CH{channel:02d} at {time_ms} ms: {'HIGH' if m['level'] else 'LOW'}"]
     if m.get("width"):
-        parts.append(f"pulse {ft(m['width'] / 20e6)}")
+        parts.append(f"pulse {ft(m['width'] / rate_of(meta))}")
     if m.get("period"):
-        parts.append(f"period {ft(m['period'] / 20e6)} ({ff(20e6 / m['period'])})")
+        parts.append(f"period {ft(m['period'] / rate_of(meta))} ({ff(rate_of(meta) / m['period'])})")
     if m.get("duty") is not None:
         parts.append(f"duty {m['duty'] * 100:.1f} %")
     if m.get("prev") is None and m.get("next") is None:

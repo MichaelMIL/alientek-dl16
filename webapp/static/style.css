@@ -112,6 +112,7 @@ input[type=checkbox] { accent-color: var(--accent); margin: 0; }
 .devpill[data-s="connecting"] .dot { background: var(--warn); animation: pulse .8s infinite; }
 .devpill[data-s="error"] .dot { background: var(--err); }
 .fixed { display: flex; gap: 4px; }
+.fixed { cursor: pointer; }
 .fixed span {
   font: 11px var(--mono); color: var(--muted); padding: 3px 7px; border-radius: 5px;
   background: var(--panel2); border: 1px dashed var(--border);

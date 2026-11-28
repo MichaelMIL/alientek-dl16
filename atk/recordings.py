@@ -21,15 +21,15 @@ DEFAULT_NAMES = [f"CH{c + 1:02d}" for c in range(NCH)]
 
 
 class Cap:
-    __slots__ = ("id", "t", "signals", "seq", "gap_ms", "session")
+    __slots__ = ("id", "t", "signals", "seq", "gap_ms", "session", "rate")
 
-    def __init__(self, id, t, signals, seq, gap_ms=None, session=None):
+    def __init__(self, id, t, signals, seq, gap_ms=None, session=None, rate=RATE):
         self.id, self.t, self.signals, self.seq = id, t, signals, seq
-        self.gap_ms, self.session = gap_ms, session
+        self.gap_ms, self.session, self.rate = gap_ms, session, int(rate)
 
     def meta(self) -> dict:
         return {"id": self.id, "t": self.t, "seq": self.seq, "n": self.signals[0].n,
-                "dur": self.signals[0].n / RATE, "gap_ms": self.gap_ms,
+                "rate": self.rate, "dur": self.signals[0].n / self.rate, "gap_ms": self.gap_ms,
                 "edges": [s.nedges for s in self.signals],
                 "l0": [s.l0 for s in self.signals],
                 "high": [round(s.high_fraction(), 4) if s.nedges else s.l0 for s in self.signals],
@@ -41,13 +41,20 @@ def save_capture(dirpath: str, cap: Cap):
     np.savez_compressed(os.path.join(dirpath, f"cap_{cap.seq:06d}.npz"),
                         l0=np.array([s.l0 for s in cap.signals], np.uint8),
                         n=np.array([s.n for s in cap.signals], np.int64),
-                        t=np.array([cap.t]), **arrs)
+                        t=np.array([cap.t]), rate=np.array([cap.rate], np.int64), **arrs)
 
 
 def load_capture_file(path: str):
+    """→ (wall-clock start, 16 Signals). Use load_capture_rate() for the sample rate."""
     z = np.load(path)
     sigs = [A.Signal(int(z["l0"][c]), z[f"e{c}"], int(z["n"][c])) for c in range(len(z["l0"]))]
     return float(z["t"][0]), sigs
+
+
+def load_capture_rate(path: str) -> int:
+    """Sample rate stored with a capture (files from before 2026-11-28 are 20 MS/s)."""
+    z = np.load(path)
+    return int(z["rate"][0]) if "rate" in z.files else RATE
 
 
 def list_recordings() -> list[dict]:
