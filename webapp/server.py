@@ -164,7 +164,7 @@ class Worker(threading.Thread):
     # -- commands --------------------------------------------------------------
     def _handle(self, cmd, kw):
         if cmd == "connect":
-            self._connect(kw.get("allow_atk", True))
+            self._connect(kw.get("allow_atk", False))
         elif cmd == "disconnect":
             self.continuous = False
             if self.dev:
@@ -281,7 +281,7 @@ class Worker(threading.Thread):
     def _ensure(self) -> bool:
         if self.state == "ready":
             return True
-        self._connect(True)
+        self._connect(False)
         return self.state == "ready"
 
     def _connect(self, allow_atk: bool):

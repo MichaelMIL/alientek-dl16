@@ -83,13 +83,13 @@ def architecture():
                                                    "export .sr · .vcd · .csv"], PURPLE)
     s.box(710, 60, 260, 160, "atk.driver", ["class ATK — one libusb1 handle", "init() · boot() · capture()",
                                                 "32 queued async 16 KB reads", "frame parser → Capture"], ORANGE)
-    s.box(710, 260, 260, 110, "atk.protocol", ["command payloads (_cmd2048)", "verbatim from USB captures",
+    s.box(710, 260, 260, 110, "atk.protocol", ["command builders + gCRC32", "rate · depth · trigger · PWM",
                                            "identity / capability parsers"], YELLOW)
-    s.box(710, 420, 260, 110, "ATK DL16 Plus", ["USB 2.0 · EP 0x02 OUT / 0x81 IN", "16 ch · stream 20 MS/s",
-                                                 "FPGA needs vendor init per power-up"], RED)
-    s.box(365, 420, 290, 110, "ATK-Logic (vendor app)", ["launched + SIGKILLed once after", "power-up to initialise the FPGA",
-                                                          "(done automatically by init())"], MUTED)
-    s.box(30, 420, 270, 110, "mcp_server/", ["MCP server for AI assistants", "18 tools · stdio transport",
+    s.box(710, 420, 260, 110, "ATK DL16 Plus", ["USB 2.0 · EP 0x02 OUT / 0x81 IN", "16 ch · 1 MS/s – 1 GS/s",
+                                                 "no vendor software needed"], RED)
+    s.box(365, 420, 290, 110, "ATK-Logic (vendor app)", ["not needed — only an optional", "fallback in init(allow_atk=True)",
+                                                          ""], MUTED)
+    s.box(30, 420, 270, 110, "mcp_server/", ["MCP server for AI assistants", "23 tools · stdio transport",
                                               "auto-starts the webapp backend"], RED)
     s.path("M300,470 C 335,470 335,190 362,190", arrow=True)
     s.text(322, 330, "HTTP", size=10, color=MUTED, anchor="middle")
@@ -99,7 +99,7 @@ def architecture():
     s.path("M300,270 C 520,240 600,250 707,200", arrow=True)
     s.line(840, 220, 840, 257, arrow=True)
     s.path("M840,370 L840,417", arrow=True); s.text(848, 400, "libusb · USB 2.0", size=10.5, color=MUTED)
-    s.path("M655,475 L707,475", arrow=True, dash="5 4"); s.text(681, 467, "init", size=10, color=MUTED, anchor="middle")
+    s.path("M655,475 L707,475", arrow=True, dash="5 4"); s.text(681, 467, "optional", size=10, color=MUTED, anchor="middle")
     s.save("architecture.svg")
 
 
@@ -227,17 +227,17 @@ def capture_sequence():
         ("d", "identity  0a 81 01 61 01 09 02 00  (rev a, fw 9.2)", "", None),
         ("h", "CMD_CFG_0  0a 87 00 0b  ·  CMD_CFG_1  0a 87 01 0b", "", None),
         ("d", "2 × ack  0a 87 01 NN  (NN = session counter)", "", None),
-        ("h", "CMD_FPGA  type 0x10", "", None),
+        ("h", "GetDeviceData  type 0x10", "", None),
         ("d", "capability  0a 02 10 02 36 …  (+ cycling 0d 00 16 0b blocks if already armed)", "", None),
-        ("note", "if already armed: STOP + vendor re-arm (START_A, CFG_1, EF, C9, 0x18, START)", "boot", None),
-        ("h", "CMD_PARAM_EF · CMD_PARAM_C9 (type 0x17)  ·  CMD_START 0a 87 00 0b", "", None),
+        ("note", "if already armed: STOP + re-arm (START_A, CFG_1, PWM stops, 0x18, START)", "boot", None),
+        ("h", "PWM1 stop · PWM0 stop (type 0x17)  ·  CMD_START 0a 87 00 0b", "", None),
         ("d", "ack → device idle", "", None),
         ("sep", "capture loop (≈ 0.65 s per iteration)", "", None),
         ("h", "CMD_CFG_1", "", None),
         ("d", "ack", "", None),
-        ("h", "CMD_SAMPLE_RATE  type 0x11", "", None),
+        ("h", "capture parameters  type 0x11  (rate · depth · threshold)", "", None),
         ("note", "host queues 32 × 16 KB async IN transfers", "", None),
-        ("h", "CMD_TRIGGER_CFG  type 0x12", "", None),
+        ("h", "simple trigger  type 0x12  (conditions · channels)", "", None),
         ("d", "stream: 0a04 · 0a03 · 9 856 data frames (~0.5 s, ~40 MB/s) · 0a06 idle", "", "big"),
         ("h", "CMD_STOP  type 0x15", "", None),
         ("d", "drain remaining 0a06 frames → idle, loop", "", None),

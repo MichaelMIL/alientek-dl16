@@ -14,6 +14,8 @@ PulseView.
 * [Running it](#running-it)
 * [Tour](#tour)
 * [Waveform viewer](#waveform-viewer)
+* [Hardware trigger](#hardware-trigger)
+* [PWM outputs](#pwm-outputs)
 * [Decoders](#decoders)
 * [Live console](#live-console)
 * [Continuous capture, triggers and recording](#continuous-capture-triggers-and-recording)
@@ -41,10 +43,8 @@ python3 -m webapp --open       # → http://127.0.0.1:8080
 | `--no-connect` | off | don't connect to the analyzer on start-up (e.g. to browse recordings) |
 | `--open` | off | open the UI in the default browser |
 
-On start-up the server connects to the analyzer. If the device was power-cycled, it briefly
-launches the vendor app to initialise the FPGA and kills it again — the ATK-Logic window
-may flash up for a few seconds. The status pill turns green (**ready · rev a fw 9.2**) when
-the device is booted.
+On start-up the server connects to the analyzer and boots it — no vendor software is
+involved. The status pill turns green (**ready · rev a fw 9.2**) when the device is booted.
 
 The front end is plain HTML/CSS/JavaScript with no build step and no internet access needed.
 Stop the server with Ctrl+C (or `pkill -f 'python3 -m webapp'` if it runs in the background).
@@ -91,6 +91,24 @@ Stop the server with Ctrl+C (or `pkill -f 'python3 -m webapp'` if it runs in the
   them. **Esc** clears them.
 
 ---
+
+## Hardware trigger
+
+![Trigger on CH02's falling edge](images/webapp_trigger.png)
+
+Each row of the channel list has a trigger selector: `–` none, `↑` rising edge, `↓` falling
+edge, `↕` any edge, `1` high, `0` low. With any condition set, every capture waits for **all**
+conditions to hold at once and records the configured **trigger position** (default 10 %)
+before the trigger point; the top bar shows a `⚡` badge with the active trigger. A capture
+that sees no trigger within the **wait** time (default 10 s) is skipped with a log message.
+In continuous mode this gives triggered, back-to-back captures. **clear triggers** in
+settings removes them.
+
+## PWM outputs
+
+The settings dialog has controls for the analyzer's two PWM outputs (header pins PWM0 /
+PWM1, 3.3 V): frequency 1 Hz – 20 MHz, duty 0–100 %, start / stop. Wire a PWM pin to a
+channel input to use it as a test signal.
 
 ## Decoders
 
@@ -158,7 +176,9 @@ Settings (gear icon) for unattended runs:
 | **Stop continuous run on activity** | stop as soon as a capture with activity arrives |
 | **Stop after N captures** | stop automatically |
 | **Captures kept in memory** | ring-buffer size (default 200). Captures are stored as edge lists, so even thousands of typical captures fit in memory |
-| **Sample rate** | 1–500 MS/s, all 16 channels. Above 20 MS/s captures are buffered on the device and take longer |
+| **Sample rate** | 1 MS/s – 1 GS/s (500 MS/s on all 16 channels, 1 GS/s on ≤ 8). Above 20 MS/s captures are buffered on the device and take longer |
+| **Record only visible channels** | the analyzer sends only these channels — less data, faster captures, required for 1 GS/s |
+| **Trigger position / wait** | percentage recorded before the trigger; how long each capture waits for it |
 | **Capture length** | milliseconds per capture (depth = rate × length, max ≈218 M samples per channel) |
 | **Input threshold** | −5 … +5 V (1.6 V suits 3.3 V logic) |
 | **Re-arm mode** | `fast` (STOP only, default) or `full` (the vendor's re-arm sequence, ~3.5 s/capture) |
@@ -309,7 +329,7 @@ Server → client events (JSON):
 | Symptom | Fix |
 |---------|-----|
 | Status **error: analyzer 1a86:ffcc not found** | plug in the analyzer; check the udev rule; press **Connect** |
-| **connect failed: no identity response** and ATK-Logic doesn't open | the server needs a graphical session (`DISPLAY`) to run the vendor init after a power-up |
+| **connect failed: no identity response** | replug the analyzer and press **Connect**; make sure no other program (ATK-Logic, a second server) has it open |
 | Device busy / can't claim interface | another program owns it — close ATK-Logic, `python3 -m atk.record`, legacy scripts or a second server |
 | Log shows `capture failed: incomplete capture` | usually USB bandwidth — avoid other busy devices on the same USB controller; the next capture is unaffected |
 | Status pill says **server offline** | the server stopped; the page reconnects automatically when it's back |

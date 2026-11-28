@@ -89,7 +89,7 @@
       <h1>Taking control of the<br>ATK DL16 Plus</h1>
       <p style="font-size:24px;max-width:620px">How a closed USB logic analyzer became an open Python driver, a protocol spec, a browser-based analyzer app and an MCP server for AI assistants.</p>
       <div style="margin-top:22px">
-        <span class="pill">16 channels</span><span class="pill">up to 500 MS/s</span><span class="pill">0 frames lost</span><span class="pill">MCP</span><span class="pill">MIT</span>
+        <span class="pill">16 channels</span><span class="pill">up to 1 GS/s</span><span class="pill">0 frames lost</span><span class="pill">MCP</span><span class="pill">MIT</span>
       </div>
       <p class="mono" style="margin-top:22px;font-size:16px;color:var(--accent)">github.com/MichaelMIL/alientek-dl16</p>
     </div>
@@ -193,7 +193,7 @@
 kill <span class="r">-9</span> $!      <span class="c"># SIGKILL keeps the FPGA initialised</span></pre>
     </div>
     <div class="col" style="flex:.7;justify-content:center;gap:16px">
-      <div class="card"><div class="num">1×</div><div class="numlabel">per power-up — automated in <code>ATK.init()</code></div></div>
+      <div class="card"><div class="num">myth</div><div class="numlabel">later disproved — one power cycle without the fallback showed the vendor app is <b>not needed</b> (slide 21)</div></div>
       <div class="card"><div class="num">2.0</div><div class="numlabel">"速度" in that log = USB 2.0 speed — important later</div></div>
     </div>
   </div>
@@ -332,7 +332,7 @@ buf  = 8×00 · 0a · data · 0b · crc   <span class="c">← 0b NOT in the CRC<
         <tr><th>field</th><th>meaning</th></tr>
         <tr><td>flags</td><td>buffer / RLE</td></tr>
         <tr><td>threshold</td><td>±0.1 V steps</td></tr>
-        <tr><td>rate index</td><td>1 … 500 MHz</td></tr>
+        <tr><td>rate index</td><td>1 MHz … 1 GHz</td></tr>
         <tr><td>depth (u40)</td><td>samples / channel</td></tr>
         <tr><td>trigger (u40)</td><td>pre-trigger samples</td></tr>
       </table>
@@ -349,7 +349,7 @@ buf  = 8×00 · 0a · data · 0b · crc   <span class="c">← 0b NOT in the CRC<
     <div class="col imgcard" style="flex:1.35"><img src="../images/capture_sequence.svg" alt="sequence"></div>
     <div class="col" style="justify-content:center">
       <ol style="padding-left:24px;margin:0">
-        <li>Vendor app once per power-up (automated)</li>
+        <li>No vendor app — plain USB, even after a power cycle</li>
         <li>Probe → CFG → FPGA → params → START</li>
         <li>CFG_1 → <b>0x11</b> → queue 32 reads → <b>0x12</b></li>
         <li>Read 9 856 frames ≈ 0.5 s</li>
@@ -413,7 +413,7 @@ print(<span class="g">""</span>.join(a[<span class="g">"text"</span>] <span clas
     <div class="col" style="flex:1.15;gap:18px">
 <pre style="font-size:16px;line-height:1.5"><span class="a">AI assistant</span>  <span class="c">Claude Code, Claude Desktop, …</span>
    │  MCP (stdio)
-<span class="o">mcp_server/</span>    <span class="c">19 tools</span>
+<span class="o">mcp_server/</span>    <span class="c">23 tools</span>
    │  HTTP
 <span class="g">webapp/</span> ──► browser  <span class="c">sees every capture live</span>
    │  USB
@@ -425,10 +425,10 @@ DL16 Plus</pre>
       </ul>
     </div>
     <div class="col" style="gap:12px">
-      <div class="card"><h3><span class="tag" style="background:#f5a04b33;color:var(--orange)">device</span>capture · continuous · trigger</h3><p style="margin:0"><code>capture</code>, <code>start/stop_continuous</code>, <code>wait_for_activity</code></p></div>
+      <div class="card"><h3><span class="tag" style="background:#f5a04b33;color:var(--orange)">device</span>capture · continuous · trigger</h3><p style="margin:0"><code>capture</code>, <code>configure_acquisition</code>, <code>set_trigger</code>, <code>pwm_start</code>, <code>start/stop_continuous</code></p></div>
       <div class="card"><h3><span class="tag" style="background:#a78bfa33;color:var(--purple)">analysis</span>understand the signal</h3><p style="margin:0"><code>channel_stats</code>, <code>decode</code>, <code>uart_monitor</code>, <code>read_waveform</code>, <code>get_edges</code>, <code>measure</code></p></div>
       <div class="card"><h3><span class="tag" style="background:#4f8cff33;color:var(--accent)">files</span>keep the evidence</h3><p style="margin:0"><code>export_capture</code>, <code>recording</code>, <code>load_recording</code></p></div>
-      <div class="card" style="text-align:center"><div class="num">19</div><div class="numlabel">tools · channels 1–16 · times in ms</div></div>
+      <div class="card" style="text-align:center"><div class="num">23</div><div class="numlabel">tools · channels 1–16 · times in ms</div></div>
     </div>
   </div>
 </section>
@@ -476,7 +476,7 @@ Idle high: CH01 · Idle low: CH03 … CH16
   <div class="row grow" style="gap:20px;align-items:center">
     <div class="col card"><div class="num">0.65 s</div><div class="numlabel">per 500 ms capture</div></div>
     <div class="col card"><div class="num">3.6 KB</div><div class="numlabel">per recorded capture (vs 20 MB raw)</div></div>
-    <div class="col card"><div class="num">19</div><div class="numlabel">MCP tools for AI assistants</div></div>
+    <div class="col card"><div class="num">23</div><div class="numlabel">MCP tools for AI assistants</div></div>
   </div>
 </section>
 
@@ -485,13 +485,15 @@ Idle high: CH01 · Idle low: CH03 … CH16
   <div class="kicker">What's next</div>
   <h2>Unlocked — and what's left</h2>
   <div class="row grow">
-    <div class="col">
-      <div class="card" style="margin-bottom:16px"><h3>✅ The 4-byte command tail</h3><p style="margin:0">Vendor <code>gCRC32</code>, found in the unstripped binary. Any command can now be built — sample rate 1–500 MHz, capture length and threshold are configurable.</p></div>
-      <div class="card"><h3>🔒 The power-up init</h3><p style="margin:0">Still borrowed from the vendor app for a few seconds per power-up. Lead: it loads <code>/logic_fpga.atk</code>.</p></div>
+    <div class="col" style="gap:14px">
+      <div class="card"><h3>✅ Checksum &amp; capture parameters</h3><p style="margin:0">Vendor <code>gCRC32</code>; sample rate 1 MHz – 1 GHz, depth, threshold.</p></div>
+      <div class="card"><h3>✅ Hardware trigger &amp; channel selection</h3><p style="margin:0"><code>0x12</code>: per-channel edge / level, pre-trigger in buffer mode; the device sends only enabled channels.</p></div>
+      <div class="card"><h3>✅ PWM outputs</h3><p style="margin:0"><code>0x17</code> — the two boot "parameter" commands were PWM stops all along.</p></div>
     </div>
-    <div class="col">
-      <div class="card" style="margin-bottom:16px"><h3>🔒 Hardware triggers</h3><p style="margin:0"><code>SimpleTrigger</code> / <code>StageTrigger</code> build command <code>0x12</code> — same disassembly approach.</p></div>
-      <div class="callout"><b>Unexplored:</b> PWM outputs, rate indices 14–15 (likely need fewer channels).</div>
+    <div class="col" style="gap:14px">
+      <div class="card"><h3>✅ No vendor app</h3><p style="margin:0">ATK's connect sequence is ours; a power cycle with the fallback disabled booted fine. The "FPGA init" was a myth.</p></div>
+      <div class="card"><h3>🔒 Stage &amp; serial triggers</h3><p style="margin:0"><code>0x13</code> / <code>0x14</code> — built in the same <code>SessionController::start()</code>.</p></div>
+      <div class="callout"><b>Also open:</b> RLE and roll mode.</div>
     </div>
   </div>
 </section>

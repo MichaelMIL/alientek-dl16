@@ -29,14 +29,14 @@ echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="ffcc", MODE="0
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-## 2. Power-up initialisation (vendor step)
+## 2. Power-up
 
-After power-up the device does not answer any IN request until the vendor app has
-initialised it (presumably loading the FPGA). **Confirmed workaround:** start
-`/opt/apps/atk-logic/ATK-Logic`, wait for the log line containing `设备连接成功`
-("device connected"), then kill it with **SIGKILL** — a normal exit de-initialises the
-device. The state survives until the device loses power. `atk.driver.ATK.init()` does this
-automatically when the probe gets no answer.
+No vendor initialisation is needed: after a power cycle the boot sequence in §5 works
+directly (verified 2026-11-28). The vendor app's own connect sequence is the same — probe,
+`0x10`, two PWM stops — and it never makes USB control transfers. Do **not** call
+`set_configuration()` / `clear_halt()` on the device (the first experimental scripts did, and
+saw no answers). `atk.driver.ATK.init(allow_atk=True)` keeps an optional fallback that runs
+ATK-Logic once.
 
 ## 3. Command formats
 
@@ -82,16 +82,48 @@ accepts self-built ones (verified with new capture depths).
 
 | Name | Type | Records 0 · 1 · 2 · 3 (bytes after `00 00`) | Payload (de-interleaved) | Meaning |
 |------|------|---------------------------------------------|--------------------------|---------|
-| `CMD_FPGA` | `10` | `0a 10` · `01 0b` · `38 dd` · `3a c2` | `0b` | FPGA config → capability response |
-| `CMD_PARAM_EF` | `17` | `0a 17 ef` · `02 20` · `0b 40` · `08 ce` | `20 0b` | capture parameter |
-| `CMD_PARAM_C9` | `17` | `0a 17 c9` · `02 10` · `0b ec` · `38 17` | `10 0b` | capture parameter |
+| `CMD_FPGA` | `10` | `0a 10` · `01 0b` · `38 dd` · `3a c2` | `0b` | GetDeviceData → capability response |
+| `CMD_PARAM_EF` = PWM1 stop | `17` | `0a 17 ef` · `02 20` · `0b 40` · `08 ce` | `20 0b` | stop PWM output 1 (see §3.5) |
+| `CMD_PARAM_C9` = PWM0 stop | `17` | `0a 17 c9` · `02 10` · `0b ec` · `38 17` | `10 0b` | stop PWM output 0 |
 | `CMD_SAMPLE_RATE` | `11` | `0a 11 98 00 0b d0` · `0e 00 00 a0 48 68` · `10 06 86 01 37 00` · `80 96` | `00 10 06 80 96 98 00 00 a0 86 01 00 00 0b` | depth **10 000 000** (`80 96 98 00`), `100 000` (`a0 86 01 00`), 20 MS/s stream |
-| `CMD_TRIGGER_CFG` | `12` | `0a 12 ff ff b5 6e` · `0b ff ff 00 00 00` · `ff ff 00 0b 00 00` · `ff ff 0d c2 00 00` | `ff ×8 00 00 0b` | trigger masks = don't care; **starts the stream** |
+| `CMD_TRIGGER_CFG` | `12` | `0a 12 ff ff b5 6e` · `0b ff ff 00 00 00` · `ff ff 00 0b 00 00` · `ff ff 0d c2 00 00` | `ff ×8 00 00 0b` | simple trigger: all channels enabled, no condition (§3.3); **starts the capture** |
 | `CMD_STOP` | `15` | `0a 15` · `01 0b` · `7d 29` · `4d bf` | `0b` | stop capture |
 | `CMD_TYPE_18` | `18` | `0a 18` · `01 0b` · `30 57` · `e3 0a` | `0b` | used in the vendor re-arm (optional) |
 
-The byte names `EF` / `C9` in the parameter command names are historical: those bytes are
-actually the last byte of each command's tail.
+The names `EF` / `C9` are historical: they are the last byte of each command's checksum.
+Command types from the vendor binary: `0x10` GetDeviceData, `0x11` ParameterSetting,
+`0x12` SimpleTrigger, `0x13` StageTrigger, `0x14` SerialTrigger, `0x15` stop, `0x17` PWM.
+
+### 3.3 Simple trigger (`0x12`)
+
+```
+payload = 8 bytes: one nibble per channel, channel 2k in the high nibble of byte k
+          nibble = 0x8 if the channel is enabled + condition code
+        + 2 bytes: collectType == 2, collectType == 3   (both 0 in normal use)
+codes:  X (none) 7 · R rising 1 · F falling 2 · C any edge 3 · '1' high 4 · '0' low 0
+```
+
+All conditions must hold at once. The pre-trigger amount is the trigger-position field of
+`0x11`, and only applies when `0x11`'s buffer flag (`0x80`) is set — otherwise recording starts
+at the trigger. Pre-trigger alignment is ±1 frame (16 256 samples). A trigger that never fires
+leaves the device waiting; `CMD_STOP` cancels it.
+
+### 3.4 Channel selection
+
+The enabled bit (`0x8`) of each nibble in `0x12` selects which channels are recorded. The
+device sends **only enabled channels** (data frames carry their real channel number), so the
+data volume scales with the number of channels. 1 GHz requires ≤ 8 enabled channels.
+
+### 3.5 PWM outputs (`0x17`)
+
+```
+start:  [(ch << 4) + 0x11] [period u32 LE] [high time u32 LE]   in 5 ns ticks
+        period = round(200 MHz / freq), high = round(duty × period)
+stop:   [(ch + 1) << 4]                                          ch 0 = PWM0, 1 = PWM1
+```
+
+Vendor range 1 Hz … 20 MHz, 3.3 V. The two "PARAM" commands of the boot sequence are the
+stops for both outputs.
 
 ## 4. Responses
 
@@ -109,15 +141,14 @@ actually the last byte of each command's tail.
 CMD_PROBE                    repeat until identity (0xFF = not ready)
 CMD_CFG_0, CMD_CFG_1         → 2 acks
 CMD_FPGA                     → capability
-   ├─ fresh device:          wait ~300 ms, CMD_PARAM_EF, CMD_PARAM_C9, CMD_START → ack
+   ├─ fresh device:          wait ~300 ms, PWM1 stop, PWM0 stop, CMD_START → ack
    └─ already armed          (capability followed by > 5 arm-status blocks):
                              CMD_STOP, drain, then the vendor re-arm:
-                             CMD_START_A, 1.7 s, CMD_CFG_1, PARAM_EF, PARAM_C9, TYPE_18, CMD_START
+                             CMD_START_A, 1.7 s, CMD_CFG_1, PWM1 stop, PWM0 stop, TYPE_18, CMD_START
 → device idle
 ```
 
-A device comes up "already armed" when the vendor app was killed mid-session, which is
-the normal case after the init step in §2.
+Devices usually come up "already armed" — including straight after a power cycle.
 
 ## 6. Capture sequence
 
@@ -176,9 +207,11 @@ words interleaved round-robin, exactly like commands. After de-interleaving:
 * **Sample rate** — set by the rate index in command `0x11`; the captured vendor default is
   20 MS/s × 10 M samples = **500 ms**. Indices measured on hardware (all 16 channels):
 
-  | index | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 |
-  |-------|---|---|---|---|---|---|---|---|---|----|----|----|----|
-  | MHz | 1 | 2 | 4 | 5 | 10 | 20 | 25 | 40 | 50 | 100 | 200 | 250 | 500 |
+  | index | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 |
+  |-------|---|---|---|---|---|---|---|---|---|----|----|----|----|----|
+  | MHz | 1 | 2 | 4 | 5 | 10 | 20 | 25 | 40 | 50 | 100 | 200 | 250 | 500 | 1000 (≤ 8 ch) |
+
+  Indices 0 and 15 fall back to 500 MHz.
 
   Up to 20 MS/s the stream is real time; above, the device buffers in its 3.5 Gbit memory
   (≈218 M samples per channel) and transfers afterwards.
@@ -210,9 +243,9 @@ def split_channels(raw: bytes):
 
 | Item | Status |
 |------|--------|
-| 4-byte command tail algorithm | **solved** — `gCRC32` (see §3.2); depth now configurable |
-| 0x11 fields | `[mode][threshold][rate index][depth u40][trigger pos u40]` — depth = samples/ch, trigger pos = depth × fraction; first three bytes not decoded yet (sample rate) |
-| What the vendor app uploads during power-up init | unknown (worked around with SIGKILL) |
-| Buffer mode (up to 500 MS/s on the Plus) | not explored — only stream mode is used |
-| PWM outputs (PWM0/PWM1 pins) | not explored |
-| Threshold voltage setting | not explored (vendor app supports −5 … +5 V) |
+| 4-byte command tail | **solved** — vendor `gCRC32` (§3.2) |
+| `0x11` fields | **solved** — flags, threshold, rate index, depth, trigger position (§7.3, [reverse-engineering.md §14](reverse-engineering.md#14-phase-12--decoding-the-capture-parameters)) |
+| Simple trigger, channel selection, PWM | **solved** (§3.3–3.5) |
+| Power-up init | **not needed** (§2) |
+| Stage / serial triggers (`0x13`, `0x14`) | not decoded |
+| RLE and roll mode | not decoded |

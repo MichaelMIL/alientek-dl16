@@ -13,9 +13,11 @@ logic analyzer, plus a browser-based analyzer app built on it.
 
 ## What works
 
-* **Capture** all 16 channels at **1–500 MS/s** with no frame loss — straight from Python
-  over libusb. Sample rate, capture length (up to ≈218 M samples per channel) and input
-  threshold are configurable.
+* **Capture** at **1 MS/s – 1 GS/s** (500 MS/s on all 16 channels, 1 GS/s on 8) with no frame
+  loss — straight from Python over libusb. Sample rate, capture length (up to ≈218 M samples
+  per channel), input threshold and recorded channels are configurable.
+* **Hardware trigger** — rising / falling / any edge / high / low per channel, with pre-trigger.
+* **PWM outputs** — PWM0 / PWM1, 1 Hz – 20 MHz.
 * **Continuous capture** — back-to-back captures (at the default 20 MS/s × 500 ms: every
   ~0.65 s, ~72–77 % time coverage).
 * **Decoders** — UART, SPI, I²C.
@@ -66,10 +68,8 @@ sigs = A.signals_from_packed(cap.packed)
 print("".join(a["text"] for a in A.decode_uart(sigs[1], cap.rate, 115200)))
 ```
 
-**Requirement:** the vendor software (`ATK-Logic`, installed in `/opt/apps/atk-logic/`)
-must be present. After each power-up the device needs a vendor initialisation; the driver
-starts ATK-Logic for a few seconds, then kills it, automatically. All capturing is done by
-this project's code.
+**No vendor software needed** — the driver boots the analyzer directly, including after a
+power cycle.
 
 ## Documentation
 
@@ -97,12 +97,8 @@ Details: [docs/protocol.md](docs/protocol.md).
 
 ## Limitations
 
-* **No hardware triggers yet** — the command checksum is solved and the trigger command's
-  builder is located in the vendor binary, but its payload isn't decoded. Use the software
-  trigger (keep / stop on activity) meanwhile.
+* Stage and serial (protocol) triggers, RLE and roll mode are not decoded yet.
 * Continuous capture has gaps between captures (~150–200 ms at the default settings).
-* PWM outputs are not supported.
-* The vendor app is still needed once per power-up.
 
 ## Project layout
 

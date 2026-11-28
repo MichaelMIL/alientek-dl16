@@ -29,11 +29,11 @@
 | Supply | 5 V, max 250 mA |
 | Size | 75 × 53 × 12 mm |
 
-The driver supports **1–500 MHz on all 16 channels** (verified at every rate against a UART
-signal, see [reverse-engineering.md §14](reverse-engineering.md#14-phase-12--decoding-the-capture-parameters)):
+The driver supports **1 MHz – 1 GHz** (500 MHz on all 16 channels, 1 GHz on up to 8; every
+rate verified against a UART signal, see [reverse-engineering.md §14](reverse-engineering.md#14-phase-12--decoding-the-capture-parameters)):
 up to 20 MHz the data streams in real time, above that the analyzer buffers it in its
-3.5 Gbit memory. The input threshold (−5 … +5 V) is configurable too. Hardware triggers and
-the PWM outputs are not supported yet.
+3.5 Gbit memory. Input threshold (−5 … +5 V), channel selection, the hardware trigger and both
+PWM outputs are supported, and no vendor software is needed.
 
 ### Indicator LED
 

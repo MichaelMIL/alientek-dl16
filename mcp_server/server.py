@@ -377,9 +377,9 @@ async def analyzer_status() -> str:
 
 
 @mcp.tool()
-async def connect_analyzer(allow_vendor_init: bool = True) -> str:
-    """(Re)connect and boot the analyzer. After a power cycle the vendor app ATK-Logic is
-    launched for a few seconds to initialise the FPGA (allow_vendor_init=False forbids that)."""
+async def connect_analyzer(allow_vendor_init: bool = False) -> str:
+    """(Re)connect and boot the analyzer. No vendor software is needed; allow_vendor_init=True
+    enables an old fallback that launches ATK-Logic once if the device does not answer."""
     await post("/api/connect", {"allow_atk": allow_vendor_init})
     await asyncio.sleep(0.5)
     st = await ensure_ready(90)

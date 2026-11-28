@@ -2,7 +2,7 @@
 
 This is the story of how the protocol of the ALIENTEK **ATK DL16 Plus** logic analyzer
 (USB `1a86:ffcc`) was worked out from USB traffic captures, to the point where a pure
-Python driver can boot the device, capture all 16 channels at up to 500 MS/s and decode the
+Python driver can boot the device, capture at up to 1 GS/s (500 MS/s on all 16 channels), trigger, and decode the
 signals — without the vendor software doing the capture.
 
 The final protocol is written up as a reference in [protocol.md](protocol.md). This
@@ -29,9 +29,10 @@ wrong turns are as instructive as the right ones.
 12. [Phase 10 — continuous capture](#12-phase-10--continuous-capture)
 13. [Phase 11 — cracking the checksum](#13-phase-11--cracking-the-checksum)
 14. [Phase 12 — decoding the capture parameters](#14-phase-12--decoding-the-capture-parameters)
-15. [Still open](#15-still-open)
-16. [Timeline](#16-timeline)
-17. [Lessons learned](#17-lessons-learned)
+15. [Phase 13 — triggers, channels, 1 GHz, PWM and the power-up myth](#15-phase-13--triggers-channels-1-ghz-pwm-and-the-power-up-myth)
+16. [Still open](#16-still-open)
+17. [Timeline](#17-timeline)
+18. [Lessons learned](#18-lessons-learned)
 
 ---
 
@@ -139,8 +140,9 @@ automated in `atk.driver.run_atk_init()`, and `ATK.init()` only does it when the
 does not answer the probe (i.e. once after each power-up). It also revealed the device runs
 at **USB 2.0** (`速度:2.0`), which matters later.
 
-What the vendor app actually uploads during that init is still unknown — it was not
-needed once the SIGKILL trick worked.
+**Update (§15):** this turned out to be wrong. After a real power cycle the driver boots
+without the vendor app; ATK's connect sequence is the same as ours. The early failures were
+most likely caused by our first scripts calling `set_configuration()` / `clear_halt()`.
 
 ## 5. Phase 3 — boot works, but no data
 
@@ -421,16 +423,58 @@ specified 16-channel maximum. Two more findings from the same tests:
 **Result:** sample rate 1–500 MHz, capture length up to ≈218 M samples per channel, and the
 input threshold are all configurable — in the library, the web viewer and the MCP server.
 
-## 15. Still open
+## 15. Phase 13 — triggers, channels, 1 GHz, PWM and the power-up myth
+
+The unstripped binary also named the rest of the command set. Each `USBControl` wrapper is a
+one-line `Write(type, payload)`:
+
+| type | function | | type | function |
+|------|----------|-|------|----------|
+| `0x10` | GetDeviceData | | `0x13` | StageTrigger |
+| `0x11` | ParameterSetting | | `0x14` | SerialTrigger |
+| `0x12` | **SimpleTrigger** | | `0x17` | **PWM** |
+
+**Hardware trigger.** `SessionController::start()` builds the `0x12` payload as one nibble per
+channel (two per byte, even channel in the high nibble) followed by two collect-type flags.
+Each nibble is `0x8` when the channel is enabled plus a condition code taken from a jump table
+on the UI's `triggerType`: none `7`, rising `1`, falling `2`, any edge `3`, high `4`, low `0`.
+The captured payload `ff ×8 00 00` is simply "all 16 channels enabled, no condition". A
+trigger on CH02's falling edge (the UART start bit) made every 100 ms capture contain the full
+`hello world` — without it the window caught the message only by chance. The pre-trigger
+position from `0x11` only works with the **buffer flag** (`0x80`) set; without it the device
+starts recording at the trigger. With it, a 10 % position put the trigger edge at sample
+209 248 of 2 M (alignment ±1 frame = 16 256 samples).
+
+**Channel selection.** The "enabled" bit is real: the device sends only enabled channels.
+2 enabled channels → 248 data frames instead of 1 984, one channel → 1.3 MB per 500 ms
+instead of 20 MB. Disabled channels are simply absent from the stream.
+
+**1 GHz.** With channel selection the last two rate indices could be tested properly (with
+the trigger guaranteeing a message in every capture): index **14 = 1 GHz** (8 675 samples per
+UART bit) with up to 8 channels, as in the vendor spec; indices 0 and 15 fall back to 500 MHz.
+
+**PWM.** `pwmStart(ch, freq, duty)` sends `[(ch << 4) + 0x11][period u32][high u32]` in 5 ns
+ticks (`200 MHz / freq`), `pwmStop(ch)` sends `[(ch + 1) << 4]`. That made sense of two boot
+commands named `CMD_PARAM_EF` / `CMD_PARAM_C9` since phase 1: they are **PWM1 stop and PWM0
+stop** — `pwm_stop_command(1)` and `(0)` reproduce them byte for byte. (Their names came from
+the last byte of their checksums.)
+
+**The power-up myth.** ATK-Logic's connect sequence (`ConnectDevice::CheckDeviceCreanInfo`)
+is: probe, `GetDeviceData` (`0x10`), `CloseAllPWM` (two `0x17` stops) — exactly what our boot
+sends. It uses no control transfers at all, and the bitstream files `/logic_fpga*.atk` are
+only touched by the firmware-update path. So the analyzer was power-cycled and booted with the
+vendor app forbidden: it booted in 3.4 s and captured normally. **The vendor app is not
+needed.** The early "reads time out without ATK" observation (§4) was most likely caused by the
+first scripts' `set_configuration()` / `clear_halt()` calls, which ATK never makes.
+
+## 16. Still open
 
 | Item | Lead |
 |------|------|
-| Hardware triggers | `SimpleTrigger` / `SerialTrigger` / `StageTrigger` and `triggerStringToByte()` in the binary build command `0x12`; the same disassembly approach applies |
-| Power-up init without the vendor app | the binary loads `/logic_fpga.atk`, `/logic_fpga_2.atk` — likely the FPGA bitstream it uploads |
-| Rate indices 14 and 15 | accepted, but lose frames / unverified with 16 channels — probably need fewer channels enabled |
-| PWM outputs | `USBControl::PWM` / `Session::PWM` |
+| Stage and serial triggers (`0x13`, `0x14`) | built in the same `SessionController::start()` (keys `stageTriggerData`, `serialTriggerData`) |
+| Roll mode / RLE | flags in `0x11` byte 0 and the `collectType` bytes of `0x12`; the stream format with RLE is unknown |
 
-## 16. Timeline
+## 17. Timeline
 
 | When | Milestone |
 |------|-----------|
@@ -446,8 +490,9 @@ input threshold are all configurable — in the library, the web viewer and the 
 | 2026-11-28 | MCP server; tested live; repository restructured |
 | 2026-11-28 | Checksum cracked from the unstripped vendor binary (`gCRC32`); self-built commands accepted |
 | 2026-11-28 | `0x11` decoded: sample rate 1–500 MHz, depth, threshold configurable |
+| 2026-11-28 | Hardware trigger, channel selection, 1 GHz (8 ch), PWM decoded; vendor app proven unnecessary after a power cycle |
 
-## 17. Lessons learned
+## 18. Lessons learned
 
 * **Capture the thing you want to reproduce.** The boot-only traces could never show how
   a capture starts; one live-capture trace answered almost everything.
@@ -461,5 +506,7 @@ input threshold are all configurable — in the library, the web viewer and the 
   bit order, the trailer and the sample rate in minutes.
 * **Check whether the binary is stripped.** The checksum resisted every guess made from the
   traces, and fell quickly once `nm` showed a function called `gCRC32`.
+* **Re-test old conclusions.** "The FPGA needs the vendor app after power-up" was believed for
+  months and shaped the whole driver; one power cycle with the fallback disabled disproved it.
 * **Name things after you understand them.** `CMD_PARAM_EF` was named after a byte that
   turned out to be part of its checksum.

@@ -30,7 +30,7 @@ The MCP server does not open the USB device itself. It uses the web app's backen
   live in the browser at <http://127.0.0.1:8080>;
 * if the backend isn't running, `mcp_server/server.py` **starts it automatically** in the background
   (logging to `data/atk_server.log`) and stops it again when the MCP session ends;
-* everything the backend does (vendor init after a power cycle, fast re-arm, edge-list
+* everything the backend does (boot, fast re-arm, edge-list
   storage) applies unchanged.
 
 ---
@@ -88,8 +88,10 @@ start of the capture**. `capture_id` defaults to the newest capture.
 | Tool | What it does |
 |------|--------------|
 | `analyzer_status()` | state, firmware, settings, run statistics, captures in memory, web-UI address |
-| `connect_analyzer(allow_vendor_init=True)` | (re)connect and boot; runs the vendor init after a power cycle |
-| `configure_acquisition(sample_rate_mhz, duration_ms, threshold_v)` | sample rate 1–500 MHz, capture length, input threshold for later captures |
+| `connect_analyzer()` | (re)connect and boot |
+| `configure_acquisition(sample_rate_mhz, duration_ms, threshold_v, channels)` | sample rate 1 MHz – 1 GHz, capture length, input threshold, recorded channels (1 GHz ≤ 8) |
+| `set_trigger(conditions, position_percent=10, wait_s=10)` / `clear_trigger()` | hardware trigger, e.g. `{"2": "F"}` = CH02 falling (R, F, C, 1, 0; all must hold) |
+| `pwm_start(output, freq_hz, duty_percent)` / `pwm_stop(output)` | drive PWM0 / PWM1 (1 Hz – 20 MHz) |
 | `capture(channels=None)` | one capture of all 16 channels + an activity summary |
 | `start_continuous(keep, trigger_channels, stop_after, stop_on_activity)` | back-to-back captures with optional software trigger |
 | `stop_continuous()` | stop a continuous run |
@@ -249,7 +251,7 @@ Error executing tool capture: analyzer error: analyzer 1a86:ffcc not found (plug
   while it is running.
 * **Gaps.** Continuous capture records ~75 % of the time (500 ms windows, ~150–200 ms
   gaps), so `uart_monitor` can miss lines; it marks lines cut by a gap with `⋯`.
-* **Acquisition.** `configure_acquisition()` sets the sample rate (1–500 MHz), capture
+* **Acquisition.** `configure_acquisition()` sets the sample rate (1 MHz – 1 GHz), capture
   length and threshold for all later captures; the web UI shows the same settings.
 * **Testing without hardware.** Start the backend with `--no-connect`, then
   `load_recording("20261128-175432")` — all analysis tools work on recorded data.

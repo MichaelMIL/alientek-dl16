@@ -23,7 +23,7 @@ Reverse-engineer the USB protocol and write a Python driver that boots and captu
 |------|---------|
 | `atk/` | **Python library** (deps: numpy, libusb1): `protocol.py` (command payloads, parsers), `driver.py` (`ATK`: init/boot/capture, fast re-arm ≈0.65 s), `analysis.py` (edge lists, stats, UART/SPI/I2C, .sr/.vcd/.csv), `recordings.py` (on-disk format), `record.py` (CLI `python3 -m atk.record`) |
 | `webapp/` | **Web viewer**: `server.py` (aiohttp backend, owns the device) + `static/` front end. Run `python3 -m webapp` → http://127.0.0.1:8080 |
-| `mcp_server/` + `.mcp.json` | **MCP server** (19 tools), `python3 -m mcp_server`; talks to webapp over HTTP and auto-starts it |
+| `mcp_server/` + `.mcp.json` | **MCP server** (23 tools), `python3 -m mcp_server`; talks to webapp over HTTP and auto-starts it |
 | `data/` | `recordings/` (sessions; clean reference `20261128-175432`), `usb_captures/` (only `*.analyzer.pcapng` tracked — raw traces contain keyboard traffic), `samples/`, `raw/` (big local dumps, gitignored), `exports/` (gitignored) |
 | `docs/` | Documentation + presentation + images; `docs/tools/` regenerates images. Keep in sync with code |
 | `firmware/esp_hello/` | MicroPython test signal for the D1 mini (`d1mini_backup.bin` here is gitignored — may hold Wi-Fi creds) |
@@ -59,10 +59,9 @@ Phase 6  Capture Params        BULK EP0x02    CMD_PARAM_EF + CMD_PARAM_C9 (fire-
 
 ## Current State (as of 2026-11-28)
 Capture works end to end without the vendor app doing the capture: `atk.driver.ATK` boots,
-captures 16 ch at 1–500 MS/s with configurable depth and threshold (default 20 MS/s × 10 M, re-arm ~0.65 s). Web app (`webapp/server.py`),
+captures at 1 MS/s–1 GS/s (16 ch up to 500 MS/s, 1 GS/s ≤ 8 ch) with configurable depth, threshold, channels, hardware trigger and PWM (default 20 MS/s × 10 M, re-arm ~0.65 s). Web app (`webapp/server.py`),
 recorder (`atk/record.py`) and UART/SPI/I2C decoders are done. udev rule is installed.
-The vendor app is still launched + SIGKILLed once per power-up to initialise the FPGA
-(automatic in `ATK.init()`).
+The vendor app is NOT needed (verified after a power cycle); `ATK.init(allow_atk=True)` is only an opt-in fallback.
 
 **Full documentation lives in `docs/`** (README.md at root links it):
 `reverse-engineering.md` (history/method), `protocol.md` (reference), `python-library.md`,
@@ -71,9 +70,8 @@ Keep these docs updated when the protocol understanding or the tools change.
 
 ## Open Tasks
 - [x] Command checksum solved (vendor `gCRC32`, see docs/protocol.md §3.2); `0x11` decoded (rate/depth/threshold)
-- [ ] Decode trigger command 0x12 (SimpleTrigger/StageTrigger/SerialTrigger in the vendor binary — it is NOT stripped, use `nm -C`/objdump)
-- [ ] Explore buffer mode (up to 500 MS/s), thresholds, PWM outputs
-- [ ] Find what the vendor init uploads, to drop the ATK-Logic dependency
+- [x] Simple trigger (0x12), channel selection, 1 GHz, PWM (0x17), no vendor app needed
+- [ ] Stage (0x13) / serial (0x14) triggers, RLE, roll mode
 
 ## Notes
 - `usbmon` must be unloaded before running scripts (it steals IN packets): `sudo rmmod usbmon`

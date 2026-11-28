@@ -30,8 +30,7 @@ pip install -r requirements.txt
 * **libusb** must be installed (`sudo apt install libusb-1.0-0`, usually already present).
 * Install the **udev rule** from [protocol.md §1](protocol.md#1-usb-identity) so no root is
   needed.
-* The vendor app must be installed at `/opt/apps/atk-logic/` — the driver launches it once
-  after each power-up to initialise the FPGA (it needs a graphical session for that).
+* No vendor software is needed (an optional fallback can launch ATK-Logic if it is installed).
 * Only **one process** can own the analyzer at a time: stop the web server before running
   scripts, and vice versa.
 
@@ -104,8 +103,9 @@ Use it as a context manager (`with ATK() as dev:`) or call `open()` / `close()`.
 |--------|-------------|
 | `open()` | Find the device, detach any kernel driver, claim interface 0. Raises `ATKError` if not found. |
 | `boot()` | Probe → identity → CFG → FPGA → parameters → START. Handles the "already armed" case. Sets `dev.identity`. Raises `ATKError` if the device does not answer. |
-| `init(allow_atk=True)` | `boot()`, and if the device does not answer, run the vendor-app init (`run_atk_init()`) and boot again. |
-| `capture(timeout=None, rearm=None, cfg1=None, drain_ms=None, depth=None, sample_rate=None, threshold_v=None) → Capture` | One complete capture with the given (or default) acquisition, then return the device to idle. Above 20 MS/s the device buffers the capture (max ≈218 M samples/channel) and transfers it afterwards; the timeout scales automatically. Raises `ATKError("incomplete capture …")` if fewer than 9 856 data frames arrived — the device is still re-armed and usable. |
+| `init(allow_atk=False)` | `boot()`. With `allow_atk=True`, fall back to launching ATK-Logic once if the device does not answer (not needed in practice). |
+| `pwm(channel, freq_hz, duty_percent=50)` / `pwm_stop(channel=None)` | Drive PWM output 0 / 1 (3.3 V, 1 Hz … 20 MHz, 5 ns resolution) / stop one or both. |
+| `capture(timeout=None, rearm=None, cfg1=None, drain_ms=None, depth=None, sample_rate=None, threshold_v=None, trigger=None, trigger_position=0.01, trigger_timeout=30, buffer=None, channels=None) → Capture` | One complete capture with the given (or default) acquisition, then return the device to idle. `trigger={ch: 'R'\|'F'\|'C'\|'1'\|'0'}` waits for all conditions (0-based channels); `trigger_position` is the pre-trigger fraction (buffer mode is enabled automatically for it); `channels` selects which channels are recorded (the device sends only those; 1 GHz needs ≤ 8). Above 20 MS/s the device buffers the capture (max ≈218 M samples/channel) and transfers it afterwards; the timeout scales automatically. Raises `ATKError("incomplete capture …")` if fewer than 9 856 data frames arrived — the device is still re-armed and usable. |
 
 Attributes: `identity` (dict: `revision`, `fw_major`, `fw_minor`, …), `state`
 (`"closed"`, `"open"`, `"idle"`, `"capturing"`).
@@ -130,7 +130,7 @@ Attributes: `identity` (dict: `revision`, `fw_major`, `fw_minor`, …), `state`
 | `split_channels(raw) → list[ndarray]` | Parse a raw stream into 16 packed bit arrays (see [protocol.md §7](protocol.md#7-stream-format)). |
 | `frames_words(raw) → ndarray` | `(nframes, 2048)` de-interleaved frame bytes. |
 | `data_frames(depth)` | Data frames the device sends for a depth (16 × ⌈depth/8 ÷ 2032⌉). |
-| `run_atk_init(timeout=30)` | Start ATK-Logic, wait for `设备连接成功`, SIGKILL it. |
+| `run_atk_init(timeout=30)` | Optional fallback: start ATK-Logic, wait for `设备连接成功`, SIGKILL it. |
 
 ### `atk.protocol` — building commands
 
@@ -139,6 +139,8 @@ Attributes: `identity` (dict: `revision`, `fw_major`, `fw_minor`, …), `state`
 | `fpga_command(type, payload=b"")` | Any 2048-byte FPGA command with a valid checksum |
 | `parse_fpga_command(cmd)` | → `type`, `payload`, `crc_ok` |
 | `capture_params_command(depth, trigger_fraction=0.01, sample_rate=20e6, threshold_v=1.6, buffer=False)` | Command `0x11` |
+| `simple_trigger_command(conditions=None, enabled=None)` | Command `0x12` — trigger conditions and recorded channels |
+| `pwm_command(channel, freq_hz, duty)` / `pwm_stop_command(channel)` | Command `0x17` |
 | `gcrc32(data)` | The vendor checksum (zlib CRC-32, register starts at 0, inverted) |
 | `to_device(buf)` / `from_device(raw)` | The 4-lane 16-bit word interleave |
 | `SAMPLE_RATES`, `RATE_INDEX` | rate index ↔ Hz |
