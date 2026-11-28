@@ -131,22 +131,42 @@ def parse_fpga_command(cmd: bytes) -> dict:
 
 
 DEFAULT_DEPTH = 10_000_000
+DEFAULT_RATE = 20_000_000
+DEFAULT_THRESHOLD_V = 1.6
+
+# Sample-rate index (byte 2 of command 0x11) → samples per second. Each rate verified on
+# hardware with all 16 channels against a 115 200-baud UART signal (bit width in samples).
+# Indices 14 and 15 are accepted by the device but unverified / lose frames on 16 channels.
+SAMPLE_RATES = {1: 1_000_000, 2: 2_000_000, 3: 4_000_000, 4: 5_000_000, 5: 10_000_000,
+                6: 20_000_000, 7: 25_000_000, 8: 40_000_000, 9: 50_000_000,
+                10: 100_000_000, 11: 200_000_000, 12: 250_000_000, 13: 500_000_000}
+RATE_INDEX = {hz: i for i, hz in SAMPLE_RATES.items()}
+STREAM_MAX_RATE = 20_000_000      # above this the device buffers in its 3.5 Gbit memory
 
 
 def capture_params_command(depth: int = DEFAULT_DEPTH, trigger_fraction: float = 0.01,
-                           mode: int = 0x00, threshold: int = 0x10, rate_index: int = 0x06) -> bytes:
-    """Command 0x11 (USBControl::ParameterSetting), built from SessionController::start():
+                           sample_rate: int = DEFAULT_RATE, threshold_v: float = DEFAULT_THRESHOLD_V,
+                           buffer: bool = False) -> bytes:
+    """Command 0x11 (USBControl::ParameterSetting), as built by SessionController::start():
 
-        [mode] [threshold] [rate_index] [depth: u40 LE] [trigger position: u40 LE]
-
-    depth = samples per channel (vendor: setHz × setTime); trigger position = samples
-    before the trigger (vendor: triggerPosition × depth). The first three bytes are kept
-    at the values captured from the vendor app (stream mode, 20 MS/s) — their encoding is
-    not decoded yet. Verified on hardware for depths of 2 M, 5 M and 10 M samples."""
+        byte 0   flags: 0x80 = buffer mode ("isBuffer"), 0x40 = RLE (not supported here)
+        byte 1   input threshold, sign-magnitude in 0.1 V units (0x10 = +1.6 V)
+        byte 2   sample-rate index (see SAMPLE_RATES)
+        5 bytes  depth = samples per channel, little-endian
+        5 bytes  trigger position = samples before the trigger (depth × fraction)
+    """
+    if sample_rate not in RATE_INDEX:
+        raise ValueError(f"unsupported sample rate {sample_rate}; choose from {sorted(RATE_INDEX)}")
+    if not -5.0 <= threshold_v <= 5.0:
+        raise ValueError("threshold must be within ±5 V")
     if not 8 <= depth < 1 << 40:
         raise ValueError("depth out of range")
+    flags = 0x80 if buffer else 0x00
+    t = int(abs(threshold_v) * 10 + 0.5)
+    thr = (0x80 if threshold_v < 0 else 0) | t
     trig = int(depth * trigger_fraction)
-    payload = bytes([mode, threshold, rate_index]) + int(depth).to_bytes(5, "little") + trig.to_bytes(5, "little")
+    payload = bytes([flags, thr, RATE_INDEX[sample_rate]]) + int(depth).to_bytes(5, "little") \
+        + trig.to_bytes(5, "little")
     return fpga_command(0x11, payload)
 
 

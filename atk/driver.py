@@ -125,9 +125,12 @@ class Capture:
 class ATK:
     def __init__(self, n_urbs: int = 32, verbose: bool = True,
                  rearm: str = "fast", cfg1: bool = True, drain_ms: int = 30,
-                 depth: int = DEPTH):
+                 depth: int = DEPTH, sample_rate: int = SAMPLE_RATE,
+                 threshold_v: float = P.DEFAULT_THRESHOLD_V):
         self.n_urbs = n_urbs
         self.depth = depth
+        self.sample_rate = sample_rate
+        self.threshold_v = threshold_v
         self.rearm, self.cfg1, self.drain_ms = rearm, cfg1, drain_ms
         self.verbose = verbose
         self.ctx: usb1.USBContext | None = None
@@ -282,18 +285,26 @@ class ATK:
     # -- capture -----------------------------------------------------------
     def capture(self, timeout: float | None = None, rearm: str | None = None,
                 cfg1: bool | None = None, drain_ms: int | None = None,
-                depth: int | None = None) -> Capture:
+                depth: int | None = None, sample_rate: int | None = None,
+                threshold_v: float | None = None) -> Capture:
         """One full capture (`depth` samples/channel at SAMPLE_RATE), then return to idle.
-        depth: samples per channel (default self.depth = 10 M = 500 ms); rounded up to a
-               multiple of 8. Tested 1 M … 20 M (= 1 s) on hardware.
+        depth: samples per channel (default self.depth = 10 M); rounded up to a multiple of 8.
+        sample_rate: Hz, one of atk.protocol.SAMPLE_RATES (1 MHz … 500 MHz; default 20 MHz).
+               Up to 20 MHz the data streams in real time; above, the device buffers it in
+               its 3.5 Gbit memory (max ≈ 218 M samples per channel) and transfers after.
+        threshold_v: input threshold in volts (−5 … +5, default 1.6).
         rearm: "fast" = STOP only (≈0.65 s/capture), "full" = ATK's second-session
                sequence (≈3.5 s/capture, closest to the vendor app)."""
         # the device pads the last byte of each channel with 0x55/0xAA bits, so keep the
         # depth byte-aligned: round up to a multiple of 8 samples
         depth = -(-int(depth or self.depth) // 8) * 8
+        rate = int(sample_rate or self.sample_rate)
+        thr = self.threshold_v if threshold_v is None else threshold_v
+        if rate > P.STREAM_MAX_RATE and depth * NCH > 3_500_000_000:
+            raise ATKError("depth exceeds the device buffer (≈218 M samples/channel above 20 MHz)")
         expected = data_frames(depth)
-        if timeout is None:
-            timeout = 3.0 + 2.5 * depth / SAMPLE_RATE
+        if timeout is None:   # acquisition time + USB transfer (~30 MB/s, ~2 bytes per sample)
+            timeout = 3.0 + 1.5 * (depth / rate + depth * 2 / 30e6)
         rearm = rearm or self.rearm
         cfg1 = self.cfg1 if cfg1 is None else cfg1
         dm = drain_ms or self.drain_ms
@@ -302,8 +313,9 @@ class ATK:
         if cfg1:
             self._write(P.CMD_CFG_1, "CFG_1")
             self._drain(512, dm, quiet=1)
-        self._write(P.CMD_SAMPLE_RATE if depth == DEPTH else P.capture_params_command(depth),
-                    "SAMPLE_RATE")
+        default = depth == DEPTH and rate == SAMPLE_RATE and thr == P.DEFAULT_THRESHOLD_V
+        self._write(P.CMD_SAMPLE_RATE if default else
+                    P.capture_params_command(depth, sample_rate=rate, threshold_v=thr), "SAMPLE_RATE")
 
         chunks: list[bytes] = []
         st = {"data": 0, "done": False, "pending": 0, "resubmit": True, "err": 0}
@@ -367,7 +379,7 @@ class ATK:
 
         if st["data"] < expected:
             raise ATKError(f"incomplete capture: {st['data']}/{expected} data frames")
-        return Capture(raw=raw, t_start=t0, depth=depth)
+        return Capture(raw=raw, t_start=t0, rate=rate, depth=depth)
 
 
 def run_atk_init(timeout=30):
