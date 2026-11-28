@@ -13,16 +13,18 @@ logic analyzer, plus a browser-based analyzer app built on it.
 
 ## What works
 
-* **Capture** all 16 channels at **20 MS/s**, 10 M samples (500 ms) per capture, with no
-  frame loss — straight from Python over libusb.
-* **Continuous capture** — back-to-back captures every ~0.65 s (~72–77 % time coverage).
+* **Capture** all 16 channels at **1–500 MS/s** with no frame loss — straight from Python
+  over libusb. Sample rate, capture length (up to ≈218 M samples per channel) and input
+  threshold are configurable.
+* **Continuous capture** — back-to-back captures (at the default 20 MS/s × 500 ms: every
+  ~0.65 s, ~72–77 % time coverage).
 * **Decoders** — UART, SPI, I²C.
 * **Web app** — waveform viewer with zoom/pan/cursors/measurements, live serial console,
   capture history, software trigger, recording to disk, search, light/dark themes.
 * **Export** — sigrok `.sr` (PulseView), `.vcd` (with real timing across captures), `.csv`.
 * **Headless recorder** — `atk/record.py` for long unattended sessions.
 * **MCP server** — `mcp_server/server.py` lets AI assistants capture, measure and decode
-  ("what is CH2 printing?") — captures show up live in the web app. All 18 tools tested
+  ("what is CH2 printing?") — captures show up live in the web app. All tools tested
   live on the hardware ([results](docs/mcp-server.md#live-test-on-hardware)).
 * **Protocol documentation** — every command, response and stream field written down.
 
@@ -79,14 +81,14 @@ this project's code.
 | [docs/web-app.md](docs/web-app.md) | Web app guide and API |
 | [docs/mcp-server.md](docs/mcp-server.md) | MCP server for AI assistants |
 | [docs/hardware.md](docs/hardware.md) | The analyzer and the D1 mini test rig |
-| [Presentation (PDF)](docs/presentation/alientek-dl16-presentation.pdf) | 22 slides: the project, how we took control of the device, and the MCP server |
+| [Presentation (PDF)](docs/presentation/alientek-dl16-presentation.pdf) | 23 slides: the project, how we took control of the device, and the MCP server |
 
 ## How it works, in one picture
 
 ![Boot and capture sequence](docs/images/capture_sequence.svg)
 
 * Commands are 510-byte packets or 2048-byte packets made of four 512-byte records whose
-  16-bit words interleave into `0a type len payload checksum`.
+  16-bit words interleave into `0a type len payload crc32`.
 * After the trigger command the device streams 2048-byte frames: one frame per channel in
   rotation, 1-bit samples, LSB first, closed by an `00 0b` trailer.
 * The host must keep ~32 bulk transfers queued, or the device aborts the capture.
@@ -95,11 +97,11 @@ Details: [docs/protocol.md](docs/protocol.md).
 
 ## Limitations
 
-* **Sample rate and depth are fixed** (20 MS/s, 10 M samples). Commands end in a 4-byte
-  checksum that isn't a standard CRC; until it's solved only commands captured from the
-  vendor app can be sent. Hardware triggers, buffer mode (up to 500 MS/s), thresholds and
-  the PWM outputs are therefore not available yet.
-* Continuous capture has ~150–200 ms gaps between 500 ms captures.
+* **No hardware triggers yet** — the command checksum is solved and the trigger command's
+  builder is located in the vendor binary, but its payload isn't decoded. Use the software
+  trigger (keep / stop on activity) meanwhile.
+* Continuous capture has gaps between captures (~150–200 ms at the default settings).
+* PWM outputs are not supported.
 * The vendor app is still needed once per power-up.
 
 ## Project layout

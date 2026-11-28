@@ -173,9 +173,17 @@ words interleaved round-robin, exactly like commands. After de-interleaving:
 * 1 bit per sample, **LSB first** within each byte.
 * Per channel: 615 × 2032 + 336 = 1 250 016 bytes. The first **1 250 000 bytes =
   10 000 000 samples** are real; the last 16 bytes are `0x55` / `0xAA` padding.
-* **Sample rate 20 MS/s** — measured with a 115 200-baud UART (one bit = 173.6 samples) and
-  consistent with the vendor spec (DL16 Plus "Stream: 20 MHz @ 16 ch").
-* One capture = 10 M samples = **500 ms** on all 16 channels.
+* **Sample rate** — set by the rate index in command `0x11`; the captured vendor default is
+  20 MS/s × 10 M samples = **500 ms**. Indices measured on hardware (all 16 channels):
+
+  | index | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 |
+  |-------|---|---|---|---|---|---|---|---|---|----|----|----|----|
+  | MHz | 1 | 2 | 4 | 5 | 10 | 20 | 25 | 40 | 50 | 100 | 200 | 250 | 500 |
+
+  Up to 20 MS/s the stream is real time; above, the device buffers in its 3.5 Gbit memory
+  (≈218 M samples per channel) and transfers afterwards.
+* **Depth** — any number of samples; the device pads each channel to a multiple of 16 bytes
+  with `0x55`/`0xAA` (also the unused bits of the last byte), so keep depths a multiple of 8.
 * Channel numbers 0–15 match the pin labels printed on the device; the software calls them
   CH01–CH16.
 

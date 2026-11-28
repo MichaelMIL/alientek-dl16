@@ -2,7 +2,7 @@
 
 This is the story of how the protocol of the ALIENTEK **ATK DL16 Plus** logic analyzer
 (USB `1a86:ffcc`) was worked out from USB traffic captures, to the point where a pure
-Python driver can boot the device, capture all 16 channels at 20 MS/s and decode the
+Python driver can boot the device, capture all 16 channels at up to 500 MS/s and decode the
 signals — without the vendor software doing the capture.
 
 The final protocol is written up as a reference in [protocol.md](protocol.md). This
@@ -27,9 +27,11 @@ wrong turns are as instructive as the right ones.
 10. [Phase 8 — a known test signal](#10-phase-8--a-known-test-signal)
 11. [Phase 9 — bit order, trailer and sample rate](#11-phase-9--bit-order-trailer-and-sample-rate)
 12. [Phase 10 — continuous capture](#12-phase-10--continuous-capture)
-13. [Open problem — the command checksum](#13-open-problem--the-command-checksum)
-14. [Timeline](#14-timeline)
-15. [Lessons learned](#15-lessons-learned)
+13. [Phase 11 — cracking the checksum](#13-phase-11--cracking-the-checksum)
+14. [Phase 12 — decoding the capture parameters](#14-phase-12--decoding-the-capture-parameters)
+15. [Still open](#15-still-open)
+16. [Timeline](#16-timeline)
+17. [Lessons learned](#17-lessons-learned)
 
 ---
 
@@ -353,31 +355,82 @@ So after `0x15` the device is ready for the next CFG_1 → 0x11 → 0x12 right a
 ~150–200 ms gaps). Gap-free capture is not possible this way: 16 channels × 20 MS/s =
 40 MB/s, which is already the practical limit of USB 2.0.
 
-## 13. Open problem — the command checksum
+## 13. Phase 11 — cracking the checksum
 
-Every command ends in a 4-byte tail after its payload. Two commands differing in a single
-payload bit (`0x17` with payload `20 0b` vs `10 0b`) have completely different tails, which
-is what a CRC does. The following were tried against all seven known commands, with no
-match:
+Every 2048-byte command ends in a 4-byte tail after its payload. Two commands differing in a
+single payload bit (`0x17` with payload `20` vs `10`) have completely different tails, which
+is what a CRC does — but brute-forcing CRC-32 polynomials, init/xorout values, reflection,
+start offsets and byte orders against the de-interleaved commands found **no match**.
 
-* CRC-32 polynomials `04C11DB7`, `1EDC6F41`, `741B8CD7`, `814141AB`, `A833982B`,
-  `32583499`, `000000AF`, `5D6DCB`
-* init `0` / `FFFFFFFF`, reflected / non-reflected input and output, xorout `0` / `FFFFFFFF`
-* computed from byte 0, 1, 2 or 3 of the de-interleaved stream
-* tail read little- and big-endian, with and without 16-bit word swapping
+The answer came from the vendor binary instead of the traces. `ATK-Logic` turned out to be
+**not stripped**: `nm -C` lists its C++ symbols, including `gCRC32(unsigned char*, int)` and
+a `USBControl` class with methods named after the protocol (`ParameterSetting`,
+`SimpleTrigger`, `StageTrigger`, `PWM`, `Stop`, `Write`). A scan of the binary also found
+the standard zlib CRC-32 lookup table. Disassembling three functions gave the full picture:
 
-**Consequence:** only the exact commands seen in traces can be sent, so sample rate
-(20 MS/s), depth (10 M samples) and trigger (none) are fixed. Ideas for cracking it:
+```
+gCRC32(data, n)            crc = 0                       ← not 0xFFFFFFFF
+                           for b in data: crc = table[(crc ^ b) & 0xff] ^ (crc >> 8)
+                           return ~crc
 
-1. Record ATK-Logic traces at several different sample rates and depths and compare the
-   0x11 commands. Pairs differing in one field are ideal for CRC reverse-engineering tools
-   (e.g. `reveng`, `crcbeagle`).
-2. Look for the routine in the vendor app's libraries (`/opt/apps/atk-logic/lib`) —
-   search for CRC tables or for the constant `0x0b` terminator handling.
-3. Try CRCs computed over 32-bit words (as STM32-style hardware CRC units do) and over the
-   *interleaved* rather than the de-interleaved layout.
+USBControl::Write(type, payload, n)     data = [type, n+1, payload…]
+USBControl::Write(data, n)              buf  = 8×00 · 0a · data · 0b · gCRC32(data) (LE)
+SendToLIBUSB → logic_analyzer_convert_to_device()
+                           zero-pad to 2048, then 16-bit word 4i+k → offset 0x200·k + 2i
+```
 
-## 14. Timeline
+The brute force had failed for one reason: it included the `0b` terminator in the checksummed
+bytes. With the real definition all seven captured commands matched, and an encoder
+(`atk.protocol.fpga_command`) reproduces them **byte for byte**. The decisive test was on the
+hardware: a self-built `0x11` asking for 5 M and 2 M samples was accepted, and the device sent
+exactly 4 928 and 1 984 data frames — half and a fifth of the usual 9 856.
+
+## 14. Phase 12 — decoding the capture parameters
+
+With commands buildable, the next question was what the `0x11` payload means. It is built in
+`SessionController::start(QJsonObject, int)` from the settings JSON of the UI. Following the
+Qt calls in its disassembly — `QJsonObject::operator[]("thresholdLevel")`, `toDouble()`,
+`QByteArray::append(char)`, `intToBytes(value, 5)` — gives the layout:
+
+| bytes | field | source in the vendor code |
+|-------|-------|---------------------------|
+| 1 | flags: `0x80` buffer mode, `0x40` RLE | `isBuffer`, `RLE` |
+| 1 | input threshold, sign-magnitude, 0.1 V units (`0x10` = 1.6 V) | `thresholdLevel × 10 + 0.5` |
+| 1 | sample-rate index | `index` (position in the UI's rate list) |
+| 5 | depth = samples per channel | `setHz × setTime` |
+| 5 | trigger position = samples before the trigger | `triggerPosition × depth` |
+
+The rate index could not be read reliably from the compiled QML, so it was **measured**: for
+each index, capture the D1 mini's 115 200-baud UART and divide the bit width in samples by
+8.68 µs. Every rate was confirmed with a clean `hello world` decode on all 16 channels:
+
+| index | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 |
+|-------|---|---|---|---|---|---|---|---|---|----|----|----|----|
+| MHz | 1 | 2 | 4 | 5 | 10 | 20 | 25 | 40 | 50 | 100 | 200 | 250 | 500 |
+| samples / UART bit | 8 | 17 | 34 | 43 | 86 | 174 | 217 | 347 | 434 | 868 | 1735 | 2169 | 4338 |
+
+Up to 20 MHz the data streams in real time; above that the analyzer fills its 3.5 Gbit memory
+and transfers afterwards (60 M samples at 100 MHz arrive in 3.4 s). 500 MHz is the vendor's
+specified 16-channel maximum. Two more findings from the same tests:
+
+* the **threshold** works as decoded: at 4.5 V a 3.3 V line reads low (only 1.6 µs overshoot
+  spikes remain above the threshold);
+* the device pads each channel's data to a multiple of 16 bytes with `0x55`/`0xAA`, filling
+  unused bits of the last byte too, so depths are rounded up to a multiple of 8 samples.
+
+**Result:** sample rate 1–500 MHz, capture length up to ≈218 M samples per channel, and the
+input threshold are all configurable — in the library, the web viewer and the MCP server.
+
+## 15. Still open
+
+| Item | Lead |
+|------|------|
+| Hardware triggers | `SimpleTrigger` / `SerialTrigger` / `StageTrigger` and `triggerStringToByte()` in the binary build command `0x12`; the same disassembly approach applies |
+| Power-up init without the vendor app | the binary loads `/logic_fpga.atk`, `/logic_fpga_2.atk` — likely the FPGA bitstream it uploads |
+| Rate indices 14 and 15 | accepted, but lose frames / unverified with 16 channels — probably need fewer channels enabled |
+| PWM outputs | `USBControl::PWM` / `Session::PWM` |
+
+## 16. Timeline
 
 | When | Milestone |
 |------|-----------|
@@ -390,8 +443,11 @@ match:
 | 2026-11-26 | Frame format, channel interleave, `00 0b` trailer, LSB-first, 20 MS/s — `hello world` decoded |
 | 2026-11-26 | `.sr` / `.vcd` export, PulseView verified; driver class; STOP-only re-arm (0.65 s/capture) |
 | 2026-11-26 | Web app, decoders (UART/SPI/I²C), recorder |
+| 2026-11-28 | MCP server; tested live; repository restructured |
+| 2026-11-28 | Checksum cracked from the unstripped vendor binary (`gCRC32`); self-built commands accepted |
+| 2026-11-28 | `0x11` decoded: sample rate 1–500 MHz, depth, threshold configurable |
 
-## 15. Lessons learned
+## 17. Lessons learned
 
 * **Capture the thing you want to reproduce.** The boot-only traces could never show how
   a capture starts; one live-capture trace answered almost everything.
@@ -403,5 +459,7 @@ match:
   enough IN transfers were queued.
 * **Use a known signal.** A cheap microcontroller board printing `hello world` settled the
   bit order, the trailer and the sample rate in minutes.
+* **Check whether the binary is stripped.** The checksum resisted every guess made from the
+  traces, and fell quickly once `nm` showed a function called `gCRC32`.
 * **Name things after you understand them.** `CMD_PARAM_EF` was named after a byte that
   turned out to be part of its checksum.

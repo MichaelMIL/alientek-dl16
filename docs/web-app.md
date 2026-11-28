@@ -55,7 +55,7 @@ Stop the server with Ctrl+C (or `pkill -f 'python3 -m webapp'` if it runs in the
 
 | Area | What's there |
 |------|--------------|
-| **Top bar** | device status, **Connect**, **Capture** (single), **Run/Stop** (continuous), **Rec** (record to disk), the fixed acquisition settings (20 MS/s · 10 M samples · 500 ms), live statistics (captures, cycle time, coverage), **Export**, **Recordings**, settings, theme toggle |
+| **Top bar** | device status, **Connect**, **Capture** (single), **Run/Stop** (continuous), **Rec** (record to disk), the current acquisition (sample rate · samples · length — click to change), live statistics (captures, cycle time, coverage), **Export**, **Recordings**, settings, theme toggle |
 | **Channels** | show/hide, colour picker, rename, and per-capture activity (edge count, or `hi`/`lo` for flat lines). `all` / `active` buttons |
 | **Decoders** | UART / SPI / I²C decoders; click one to edit, checkbox to enable |
 | **Captures** | history of captures with time, gap since the previous capture, a 16-cell activity strip and a decoded-text preview. **follow** keeps the newest capture on screen |
@@ -158,6 +158,9 @@ Settings (gear icon) for unattended runs:
 | **Stop continuous run on activity** | stop as soon as a capture with activity arrives |
 | **Stop after N captures** | stop automatically |
 | **Captures kept in memory** | ring-buffer size (default 200). Captures are stored as edge lists, so even thousands of typical captures fit in memory |
+| **Sample rate** | 1–500 MS/s, all 16 channels. Above 20 MS/s captures are buffered on the device and take longer |
+| **Capture length** | milliseconds per capture (depth = rate × length, max ≈218 M samples per channel) |
+| **Input threshold** | −5 … +5 V (1.6 V suits 3.3 V logic) |
 | **Re-arm mode** | `fast` (STOP only, default) or `full` (the vendor's re-arm sequence, ~3.5 s/capture) |
 
 **Rec** saves every capture to `data/recordings/<date-time>/` (about 3.6 KB per capture for a

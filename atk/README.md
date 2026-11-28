@@ -17,7 +17,8 @@ from atk import analysis as A
 
 with ATK() as dev:
     dev.init()
-    cap = dev.capture()                      # 16 ch × 10 M samples @ 20 MS/s
+    cap = dev.capture()                      # 16 ch × 10 M samples @ 20 MS/s (default)
+    fast = dev.capture(sample_rate=250_000_000, depth=50_000_000)   # 200 ms at 250 MS/s
 sigs = A.signals_from_packed(cap.packed)
 print("".join(a["text"] for a in A.decode_uart(sigs[1], cap.rate, 115200)))
 ```

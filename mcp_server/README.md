@@ -1,7 +1,8 @@
 # `mcp_server/` — MCP server for AI assistants
 
 Lets Claude Code, Claude Desktop or any MCP client control the analyzer: capture,
-measure, decode, monitor a UART, wait for activity, export, manage recordings (18 tools).
+configure the acquisition (1–500 MHz), measure, decode, monitor a UART, wait for
+activity, export, manage recordings (19 tools).
 
 It talks to the [web viewer](../webapp) backend over HTTP — starting it automatically if
 needed — so every capture also appears live in the browser.

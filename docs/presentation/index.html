@@ -89,7 +89,7 @@
       <h1>Taking control of the<br>ATK DL16 Plus</h1>
       <p style="font-size:24px;max-width:620px">How a closed USB logic analyzer became an open Python driver, a protocol spec, a browser-based analyzer app and an MCP server for AI assistants.</p>
       <div style="margin-top:22px">
-        <span class="pill">16 channels</span><span class="pill">20 MS/s</span><span class="pill">0 frames lost</span><span class="pill">MCP</span><span class="pill">MIT</span>
+        <span class="pill">16 channels</span><span class="pill">up to 500 MS/s</span><span class="pill">0 frames lost</span><span class="pill">MCP</span><span class="pill">MIT</span>
       </div>
       <p class="mono" style="margin-top:22px;font-size:16px;color:var(--accent)">github.com/MichaelMIL/alientek-dl16</p>
     </div>
@@ -311,6 +311,36 @@ write(CMD_TRIGGER_CFG)  <span class="c"># 0x12</span></pre>
   </div>
 </section>
 
+<!-- crc -->
+<section class="slide">
+  <div class="kicker">Step 9 · The last lock</div>
+  <h2>The checksum fell to <code>nm</code>, not to guessing</h2>
+  <div class="row grow">
+    <div class="col" style="flex:1.15;gap:14px">
+<pre><span class="c">$ nm -C ATK-Logic | grep -i crc</span>
+<span class="g">gCRC32(unsigned char*, int)</span>      <span class="c">← binary is not stripped</span>
+
+<span class="c"># disassembly of USBControl::Write + gCRC32</span>
+data = [type, len, payload]
+crc  = zlib CRC-32, register starts at <span class="o">0</span>, inverted
+buf  = 8×00 · 0a · data · 0b · crc   <span class="c">← 0b NOT in the CRC</span></pre>
+      <div class="callout green" style="font-size:18px">Self-built commands accepted: 5 M samples → exactly <b>4 928</b> frames, 2 M → <b>1 984</b>.</div>
+    </div>
+    <div class="col" style="gap:12px">
+      <p style="font-size:18px;margin:0">Command <code>0x11</code> then decoded from <code>SessionController::start()</code>:</p>
+      <table style="font-size:15px">
+        <tr><th>field</th><th>meaning</th></tr>
+        <tr><td>flags</td><td>buffer / RLE</td></tr>
+        <tr><td>threshold</td><td>±0.1 V steps</td></tr>
+        <tr><td>rate index</td><td>1 … 500 MHz</td></tr>
+        <tr><td>depth (u40)</td><td>samples / channel</td></tr>
+        <tr><td>trigger (u40)</td><td>pre-trigger samples</td></tr>
+      </table>
+      <div class="card" style="text-align:center"><div class="num">20 → 500</div><div class="numlabel">MS/s on all 16 channels — every rate verified with the UART signal</div></div>
+    </div>
+  </div>
+</section>
+
 <!-- 14 · full recipe -->
 <section class="slide">
   <div class="kicker">Control achieved</div>
@@ -340,7 +370,7 @@ write(CMD_TRIGGER_CFG)  <span class="c"># 0x12</span></pre>
 
 <span class="a">with</span> ATK() <span class="a">as</span> dev:
     dev.init()            <span class="c"># boots (vendor init only if needed)</span>
-    cap = dev.capture()   <span class="c"># 16 ch × 10 M samples @ 20 MS/s</span>
+    cap = dev.capture()   <span class="c"># 16 ch, default 20 MS/s × 500 ms</span>
 
 sigs = A.signals_from_packed(cap.packed)
 uart = A.decode_uart(sigs[1], cap.rate, baud=115200)   <span class="c"># CH02</span>
@@ -383,7 +413,7 @@ print(<span class="g">""</span>.join(a[<span class="g">"text"</span>] <span clas
     <div class="col" style="flex:1.15;gap:18px">
 <pre style="font-size:16px;line-height:1.5"><span class="a">AI assistant</span>  <span class="c">Claude Code, Claude Desktop, …</span>
    │  MCP (stdio)
-<span class="o">mcp_server/</span>    <span class="c">18 tools</span>
+<span class="o">mcp_server/</span>    <span class="c">19 tools</span>
    │  HTTP
 <span class="g">webapp/</span> ──► browser  <span class="c">sees every capture live</span>
    │  USB
@@ -398,7 +428,7 @@ DL16 Plus</pre>
       <div class="card"><h3><span class="tag" style="background:#f5a04b33;color:var(--orange)">device</span>capture · continuous · trigger</h3><p style="margin:0"><code>capture</code>, <code>start/stop_continuous</code>, <code>wait_for_activity</code></p></div>
       <div class="card"><h3><span class="tag" style="background:#a78bfa33;color:var(--purple)">analysis</span>understand the signal</h3><p style="margin:0"><code>channel_stats</code>, <code>decode</code>, <code>uart_monitor</code>, <code>read_waveform</code>, <code>get_edges</code>, <code>measure</code></p></div>
       <div class="card"><h3><span class="tag" style="background:#4f8cff33;color:var(--accent)">files</span>keep the evidence</h3><p style="margin:0"><code>export_capture</code>, <code>recording</code>, <code>load_recording</code></p></div>
-      <div class="card" style="text-align:center"><div class="num">18</div><div class="numlabel">tools · channels 1–16 · times in ms</div></div>
+      <div class="card" style="text-align:center"><div class="num">19</div><div class="numlabel">tools · channels 1–16 · times in ms</div></div>
     </div>
   </div>
 </section>
@@ -429,7 +459,7 @@ Idle high: CH01 · Idle low: CH03 … CH16
         <tr><td>shortest pulse</td><td class="bad">50 ns</td><td class="hl">8.65 µs</td></tr>
         <tr><td>decode errors</td><td class="bad">461 / 553</td><td class="hl">0 / 13</td></tr>
       </table>
-      <p style="font-size:17px;margin:0">All 18 tools passed; the test also found two tool bugs (since fixed).</p>
+      <p style="font-size:17px;margin:0">All tools passed; the test also found two tool bugs (since fixed).</p>
     </div>
   </div>
 </section>
@@ -440,28 +470,28 @@ Idle high: CH01 · Idle low: CH03 … CH16
   <h2>By the numbers</h2>
   <div class="row grow" style="gap:20px;align-items:center">
     <div class="col card"><div class="num">16</div><div class="numlabel">channels at once</div></div>
-    <div class="col card"><div class="num">20 MS/s</div><div class="numlabel">per channel</div></div>
+    <div class="col card"><div class="num">500 MS/s</div><div class="numlabel">per channel, all 16 at once</div></div>
     <div class="col card"><div class="num">0</div><div class="numlabel">frames lost</div></div>
   </div>
   <div class="row grow" style="gap:20px;align-items:center">
     <div class="col card"><div class="num">0.65 s</div><div class="numlabel">per 500 ms capture</div></div>
     <div class="col card"><div class="num">3.6 KB</div><div class="numlabel">per recorded capture (vs 20 MB raw)</div></div>
-    <div class="col card"><div class="num">18</div><div class="numlabel">MCP tools for AI assistants</div></div>
+    <div class="col card"><div class="num">19</div><div class="numlabel">MCP tools for AI assistants</div></div>
   </div>
 </section>
 
 <!-- 18 · open problems -->
 <section class="slide">
   <div class="kicker">What's next</div>
-  <h2>Still locked</h2>
+  <h2>Unlocked — and what's left</h2>
   <div class="row grow">
     <div class="col">
-      <div class="card" style="margin-bottom:16px"><h3>🔒 The 4-byte command tail</h3><p style="margin:0">Behaves like a CRC, but no standard CRC-32 variant matches. Until it's cracked, sample rate, depth and hardware triggers are fixed.</p></div>
-      <div class="card"><h3>🔒 The power-up init</h3><p style="margin:0">Still borrowed from the vendor app for a few seconds per power-up.</p></div>
+      <div class="card" style="margin-bottom:16px"><h3>✅ The 4-byte command tail</h3><p style="margin:0">Vendor <code>gCRC32</code>, found in the unstripped binary. Any command can now be built — sample rate 1–500 MHz, capture length and threshold are configurable.</p></div>
+      <div class="card"><h3>🔒 The power-up init</h3><p style="margin:0">Still borrowed from the vendor app for a few seconds per power-up. Lead: it loads <code>/logic_fpga.atk</code>.</p></div>
     </div>
     <div class="col">
-      <div class="card" style="margin-bottom:16px"><h3>Unexplored</h3><p style="margin:0">Buffer mode (up to 500 MS/s), input threshold, PWM outputs.</p></div>
-      <div class="callout"><b>Next step:</b> record vendor traces at different rates and depths — pairs differing in one field make CRC solvers work.</div>
+      <div class="card" style="margin-bottom:16px"><h3>🔒 Hardware triggers</h3><p style="margin:0"><code>SimpleTrigger</code> / <code>StageTrigger</code> build command <code>0x12</code> — same disassembly approach.</p></div>
+      <div class="callout"><b>Unexplored:</b> PWM outputs, rate indices 14–15 (likely need fewer channels).</div>
     </div>
   </div>
 </section>

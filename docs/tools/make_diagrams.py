@@ -145,15 +145,15 @@ def command_layout():
         s.rect(x + k * bw, y, bw - 4, 32, fill=fill, stroke=st, rx=6)
         s.text(x + k * bw + (bw - 4) / 2, y + 21, f"{b:02x}", size=13, mono=True, anchor="middle", weight=600)
         s.add(f'<rect x="{x + k * bw + 4}" y="{y + 36}" width="{bw - 12}" height="3" rx="1.5" fill="{cols[r]}"/>')
-    def brace(a, b, label, color):
+    def brace(a, b, label, color, dy=0):
         xa, xb = x + a * bw, x + b * bw - 4
         s.path(f"M{xa},{y + 50} L{xa},{y + 56} L{xb},{y + 56} L{xb},{y + 50}", color=color)
-        s.text((xa + xb) / 2, y + 74, label, size=12, color=color, anchor="middle", weight=600)
-    brace(0, 3, f"0a · type 0x11 · len {L}", BLUE)
-    brace(3, 3 + L, "payload — 80 96 98 00 00 = 10 000 000 (depth) · a0 86 01 00 00 = 100 000 · ends 0b", GREEN)
-    brace(3 + L, 3 + L + 4, "4-byte tail (checksum?)", RED)
-    s.text(40, 440, "The tail is not a standard CRC32 (all poly / init / reflect / xorout variants tested). "
-                    "Until it is solved, only commands captured from ATK can be sent.", size=12, color=MUTED)
+        s.text((xa + xb) / 2, y + 74 + dy, label, size=12, color=color, anchor="middle", weight=600)
+    brace(0, 3, f"0a · type 0x11 · len {L}", BLUE, dy=20)
+    brace(3, 3 + L, "flags · threshold 1.6 V · rate 20 MHz · depth 10 000 000 · trigger 100 000 · 0b", GREEN)
+    brace(3 + L, 3 + L + 4, "gCRC32", RED, dy=20)
+    s.text(40, 440, "Checksum = vendor gCRC32: zlib CRC-32 with the register starting at 0, inverted, over "
+                    "[type, len, payload] (not 0a / 0b), stored little-endian.", size=12, color=MUTED)
     s.save("command_layout.svg")
 
 

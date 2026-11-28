@@ -2,8 +2,8 @@
 
 [`mcp_server/server.py`](../mcp_server/server.py) is a [Model Context Protocol](https://modelcontextprotocol.io)
 server. It gives AI assistants — Claude Code, Claude Desktop or any MCP client — tools to
-capture signals, measure them, decode UART / SPI / I²C, watch a serial line, wait for
-activity, export files and manage recordings.
+configure the acquisition, capture signals, measure them, decode UART / SPI / I²C, watch a
+serial line, wait for activity, export files and manage recordings.
 
 Ask things like:
 
@@ -89,7 +89,8 @@ start of the capture**. `capture_id` defaults to the newest capture.
 |------|--------------|
 | `analyzer_status()` | state, firmware, settings, run statistics, captures in memory, web-UI address |
 | `connect_analyzer(allow_vendor_init=True)` | (re)connect and boot; runs the vendor init after a power cycle |
-| `capture(channels=None)` | one 500 ms capture of all 16 channels + an activity summary |
+| `configure_acquisition(sample_rate_mhz, duration_ms, threshold_v)` | sample rate 1–500 MHz, capture length, input threshold for later captures |
+| `capture(channels=None)` | one capture of all 16 channels + an activity summary |
 | `start_continuous(keep, trigger_channels, stop_after, stop_on_activity)` | back-to-back captures with optional software trigger |
 | `stop_continuous()` | stop a continuous run |
 | `wait_for_activity(channels=None, timeout_s=30)` | software trigger: capture until something happens, then summarise that capture |
@@ -248,7 +249,7 @@ Error executing tool capture: analyzer error: analyzer 1a86:ffcc not found (plug
   while it is running.
 * **Gaps.** Continuous capture records ~75 % of the time (500 ms windows, ~150–200 ms
   gaps), so `uart_monitor` can miss lines; it marks lines cut by a gap with `⋯`.
-* **Fixed acquisition.** 20 MS/s and 10 M samples per capture — see
-  [protocol.md §8](protocol.md#8-unknowns).
+* **Acquisition.** `configure_acquisition()` sets the sample rate (1–500 MHz), capture
+  length and threshold for all later captures; the web UI shows the same settings.
 * **Testing without hardware.** Start the backend with `--no-connect`, then
   `load_recording("20261128-175432")` — all analysis tools work on recorded data.

@@ -45,7 +45,8 @@ from atk import analysis as A
 
 with ATK() as dev:
     dev.init()                  # boots; runs ATK-Logic once if the device was power-cycled
-    cap = dev.capture()         # 10 M samples per channel, 20 MS/s, 500 ms
+    cap = dev.capture()         # default: 10 M samples per channel at 20 MS/s = 500 ms
+    # or e.g. dev.capture(sample_rate=100_000_000, depth=60_000_000)   # 600 ms at 100 MS/s
 
 sigs = A.signals_from_packed(cap.packed)          # 16 × Signal (edge lists)
 for ch, s in enumerate(sigs):
@@ -83,7 +84,7 @@ with ATK(verbose=False) as dev:
 | `DATA_FRAMES` | `9856` | data frames in a complete capture |
 | `XFER` | `16384` | bytes per bulk IN transfer |
 
-### `class ATK(n_urbs=32, verbose=True, rearm="fast", cfg1=True, drain_ms=30)`
+### `class ATK(n_urbs=32, verbose=True, rearm="fast", cfg1=True, drain_ms=30, depth=10_000_000, sample_rate=20_000_000, threshold_v=1.6)`
 
 | Parameter | Meaning |
 |-----------|---------|
@@ -92,6 +93,9 @@ with ATK(verbose=False) as dev:
 | `rearm` | `"fast"` — after a capture only send STOP (~0.65 s/capture). `"full"` — replay the vendor's re-arm sequence (~3.5 s/capture) |
 | `cfg1` | send `CMD_CFG_1` before each capture, like the vendor app |
 | `drain_ms` | read timeout used while draining responses |
+| `depth` | default samples per channel per capture (rounded up to a multiple of 8) |
+| `sample_rate` | default rate in Hz — one of `atk.protocol.SAMPLE_RATES`: 1, 2, 4, 5, 10, 20, 25, 40, 50, 100, 200, 250, 500 MHz (all 16 channels) |
+| `threshold_v` | input threshold in volts, −5 … +5 |
 
 Use it as a context manager (`with ATK() as dev:`) or call `open()` / `close()`.
 `close()` sends STOP if a capture is in progress.
@@ -101,7 +105,7 @@ Use it as a context manager (`with ATK() as dev:`) or call `open()` / `close()`.
 | `open()` | Find the device, detach any kernel driver, claim interface 0. Raises `ATKError` if not found. |
 | `boot()` | Probe → identity → CFG → FPGA → parameters → START. Handles the "already armed" case. Sets `dev.identity`. Raises `ATKError` if the device does not answer. |
 | `init(allow_atk=True)` | `boot()`, and if the device does not answer, run the vendor-app init (`run_atk_init()`) and boot again. |
-| `capture(timeout=5.0, rearm=None, cfg1=None, drain_ms=None) → Capture` | One complete capture, then return the device to idle. Raises `ATKError("incomplete capture …")` if fewer than 9 856 data frames arrived — the device is still re-armed and usable. |
+| `capture(timeout=None, rearm=None, cfg1=None, drain_ms=None, depth=None, sample_rate=None, threshold_v=None) → Capture` | One complete capture with the given (or default) acquisition, then return the device to idle. Above 20 MS/s the device buffers the capture (max ≈218 M samples/channel) and transfers it afterwards; the timeout scales automatically. Raises `ATKError("incomplete capture …")` if fewer than 9 856 data frames arrived — the device is still re-armed and usable. |
 
 Attributes: `identity` (dict: `revision`, `fw_major`, `fw_minor`, …), `state`
 (`"closed"`, `"open"`, `"idle"`, `"capturing"`).
@@ -112,7 +116,8 @@ Attributes: `identity` (dict: `revision`, `fw_major`, `fw_minor`, …), `state`
 |--------|-------------|
 | `raw` | the raw stream bytes (~22 MB) |
 | `t_start` | host wall-clock time (`time.time()`) when the trigger command was sent |
-| `rate` | sample rate (20 000 000) |
+| `rate` | sample rate of this capture in Hz |
+| `depth` | samples per channel requested |
 | `packed` | list of 16 `uint8` arrays — 1-bit samples, LSB first, 1 250 000 bytes each (parsed lazily) |
 | `nsamples` | samples per channel |
 | `bits(ch) → ndarray` | unpacked samples (0/1, `uint8`) for one channel |
@@ -124,7 +129,19 @@ Attributes: `identity` (dict: `revision`, `fw_major`, `fw_minor`, …), `state`
 |----------|-------------|
 | `split_channels(raw) → list[ndarray]` | Parse a raw stream into 16 packed bit arrays (see [protocol.md §7](protocol.md#7-stream-format)). |
 | `frames_words(raw) → ndarray` | `(nframes, 2048)` de-interleaved frame bytes. |
+| `data_frames(depth)` | Data frames the device sends for a depth (16 × ⌈depth/8 ÷ 2032⌉). |
 | `run_atk_init(timeout=30)` | Start ATK-Logic, wait for `设备连接成功`, SIGKILL it. |
+
+### `atk.protocol` — building commands
+
+| Function | Description |
+|----------|-------------|
+| `fpga_command(type, payload=b"")` | Any 2048-byte FPGA command with a valid checksum |
+| `parse_fpga_command(cmd)` | → `type`, `payload`, `crc_ok` |
+| `capture_params_command(depth, trigger_fraction=0.01, sample_rate=20e6, threshold_v=1.6, buffer=False)` | Command `0x11` |
+| `gcrc32(data)` | The vendor checksum (zlib CRC-32, register starts at 0, inverted) |
+| `to_device(buf)` / `from_device(raw)` | The 4-lane 16-bit word interleave |
+| `SAMPLE_RATES`, `RATE_INDEX` | rate index ↔ Hz |
 | `ATKError` | Raised for protocol-level failures. |
 
 ---
