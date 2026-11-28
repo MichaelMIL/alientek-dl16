@@ -87,7 +87,7 @@ start of the capture**. `capture_id` defaults to the newest capture.
 
 | Tool | What it does |
 |------|--------------|
-| `analyzer_status()` | state, firmware, settings, run statistics, captures in memory, web-UI address |
+| `analyzer_status()` | state, firmware, acquisition, recorded channels, hardware trigger, PWM outputs, run statistics, captures in memory, web-UI address |
 | `connect_analyzer()` | (re)connect and boot |
 | `configure_acquisition(sample_rate_mhz, duration_ms, threshold_v, channels)` | sample rate 1 MHz – 1 GHz, capture length, input threshold, recorded channels (1 GHz ≤ 8) |
 | `set_trigger(conditions, position_percent=10, wait_s=10)` / `clear_trigger()` | hardware trigger, e.g. `{"2": "F"}` = CH02 falling (R, F, C, 1, 0; all must hold) |
@@ -95,7 +95,8 @@ start of the capture**. `capture_id` defaults to the newest capture.
 | `capture(channels=None)` | one capture of all 16 channels + an activity summary |
 | `start_continuous(keep, trigger_channels, stop_after, stop_on_activity)` | back-to-back captures with optional software trigger |
 | `stop_continuous()` | stop a continuous run |
-| `wait_for_activity(channels=None, timeout_s=30)` | software trigger: capture until something happens, then summarise that capture |
+| `wait_for_activity(channels=None, timeout_s=30, mode="auto", pre_trigger_percent=10)` | catch an event you are about to cause: for one channel the analyzer's **hardware trigger** (any edge, exact position); for several channels continuous captures until one has edges |
+| `pwm_loopback_test(output=0, channel=3, freq_hz=1000, duty_percent=25)` | self-test with a PWM → channel jumper: drive PWM, capture, measure frequency/duty, PASS/FAIL, restore settings |
 
 ### Analysis
 
@@ -178,6 +179,29 @@ Active channels:
   CH02: 78 edges, high 99.9 % · min pulse 8.65 µs · looks like UART ~115200 baud (idle high) · activity 497.570 ms → 498.689 ms
 ```
 
+### Trigger, channel selection and PWM (live, 2026-11-28)
+
+With a jumper from PWM0 to header pin 2 (CH03):
+
+```
+configure_acquisition(duration_ms=100, channels=[1, 2, 3])
+set_trigger({"2": "F"}, position_percent=20);  pwm_start(0, 2000, 40)
+capture()
+  CH02: 78 edges · looks like UART ~115200 baud (idle high) · activity 20.436 ms → 21.555 ms
+  CH03: 400 edges, high 40.0 % · periodic 2 kHz, duty 40.0 %
+  Idle high: CH01
+  Not recorded: CH04 … CH16
+
+pwm_loopback_test(freq_hz=1000,     duty_percent=25)  PASS  1,000.0 Hz / 25.00 %       (20 MS/s)
+pwm_loopback_test(freq_hz=1000000,  duty_percent=50)  PASS  1,000,000.0 Hz / 50.00 %   (50 MS/s)
+pwm_loopback_test(freq_hz=20000000, duty_percent=50)  PASS  20,000,000.0 Hz / 50.00 %  (1000 MS/s)
+pwm_loopback_test(output=1)                           FAIL  no PWM signal on CH03 (PWM1 not wired)
+
+wait_for_activity(channels=[2])   Triggered by the hardware trigger (any edge on CH02, 10 % pre-trigger)
+```
+
+The UART message lands at 20.4 ms of the 100 ms capture — the requested 20 % pre-trigger.
+
 ### What the live test caught
 
 * **Missing ground.** On the first run the D1 mini was powered from a separate supply with no
@@ -192,6 +216,9 @@ Active channels:
 
   `decode` now prints a warning when most bytes have framing errors (*"wrong baud rate,
   polarity, or a noisy line (check the ground connection)"*).
+* **A settings race, fixed:** tools read the status a fixed 0.3 s after changing settings, but the
+  device worker applies commands in order (a PWM change alone takes > 0.2 s), so stale values
+  could be reported — and restored. Settings changes now wait until the backend confirms them.
 * **Two tool bugs, fixed:** `uart_monitor` inherited a `stop_after` limit left over from an
   earlier `start_continuous` call and stopped early; and `uart_monitor`, `wait_for_activity`
   and `stop_continuous` could return before the backend had applied the stop and restored

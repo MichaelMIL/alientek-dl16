@@ -61,7 +61,7 @@ Facts:
 
 Typical flow: capture() → look at the activity summary → channel_stats() / read_waveform()
 for details → decode() for protocols, or uart_monitor() to read a serial line over time.
-wait_for_activity() acts as a software trigger. Times in arguments are milliseconds from
+wait_for_activity() catches an event (hardware trigger for one channel). Times in arguments are milliseconds from
 the start of the capture."""
 
 _session: aiohttp.ClientSession | None = None
@@ -202,6 +202,40 @@ async def settle(settings: dict | None = None, timeout: float = 4.0):
     return await status()
 
 
+def _normalise(body: dict) -> dict:
+    """Settings as the backend will store them (for settle-checks)."""
+    out = dict(body)
+    if "depth" in out:
+        out["depth"] = max(8, -(-int(out["depth"]) // 8) * 8)
+    if "threshold_v" in out:
+        out["threshold_v"] = round(float(out["threshold_v"]), 1)
+    if "channels" in out:
+        ch = sorted({int(c) for c in out["channels"] or []})
+        out["channels"] = [] if len(ch) == NCH else ch
+    if "trigger" in out:
+        out["trigger"] = {str(k): str(v).upper() for k, v in (out["trigger"] or {}).items()
+                          if str(v).upper() != "X"}
+    if "trigger_position" in out:
+        out["trigger_position"] = min(1.0, max(0.0, float(out["trigger_position"])))
+    if "trigger_timeout" in out:
+        out["trigger_timeout"] = min(3600.0, max(0.5, float(out["trigger_timeout"])))
+    return out
+
+
+async def apply_settings(body: dict, timeout: float = 8.0) -> dict:
+    """POST settings and wait until the backend reports them (commands are applied in
+    order by the device worker, so a fixed delay can read stale values)."""
+    await post("/api/settings", body)
+    want = _normalise(body)
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        st = await status()
+        if all(st["settings"].get(k) == v for k, v in want.items()):
+            return st
+        await asyncio.sleep(0.1)
+    raise ToolError("the backend did not apply the settings — see analyzer_status / the web UI log")
+
+
 async def captures() -> list[dict]:
     return await get("/api/captures")
 
@@ -282,6 +316,13 @@ def baud_guess(min_pulse_s: float, sample_period_s: float = 0.0) -> int | None:
     return best if abs(1 / best - min_pulse_s) <= 0.06 / best + sample_period_s else None
 
 
+TRIGGER_NAMES = {"R": "rising", "F": "falling", "C": "any edge", "1": "high", "0": "low"}
+
+
+def trigger_text(trig: dict) -> str:
+    return " AND ".join(f"CH{int(c) + 1:02d} {TRIGGER_NAMES.get(v, v)}" for c, v in trig.items())
+
+
 def describe_channel(c: int, s: dict, rate: float = 20e6) -> str:
     name = f"CH{c + 1:02d}"
     if not s["edges"]:
@@ -302,6 +343,9 @@ async def capture_summary(meta: dict, channels: list[int] | None = None) -> str:
     st = await get(f"/api/captures/{meta['id']}/stats")
     chs = {int(k): v for k, v in st["channels"].items()}
     want = chans_or_all(channels)
+    enabled = set(meta.get("enabled") or range(NCH))
+    off = [c for c in want if c not in enabled]
+    want = [c for c in want if c in enabled]
     active = [c for c in want if chs[c]["edges"]]
     idle_hi = [c for c in want if not chs[c]["edges"] and chs[c]["initial_level"]]
     idle_lo = [c for c in want if not chs[c]["edges"] and not chs[c]["initial_level"]]
@@ -317,6 +361,8 @@ async def capture_summary(meta: dict, channels: list[int] | None = None) -> str:
         lines.append(f"Idle high: {rng(idle_hi)}")
     if idle_lo:
         lines.append(f"Idle low: {rng(idle_lo)}")
+    if off:
+        lines.append(f"Not recorded: {rng(off)}")
     return "\n".join(lines)
 
 
@@ -363,15 +409,25 @@ async def analyzer_status() -> str:
     caps = await captures()
     idt = st.get("identity") or {}
     s = st.get("stats") or {}
+    acq = st["settings"]
+    rec = acq.get("channels") or []
+    pwm = acq.get("pwm") or {}
+    pwm_txt = ", ".join(f"PWM{k} {v['freq']:g} Hz {v['duty']:g} %" for k, v in pwm.items() if v) or "off"
+    trig = acq.get("trigger") or {}
     lines = [f"State: {st['state']}" + (f" ({st['message']})" if st.get("message") else ""),
              f"Device: ATK DL16 Plus" + (f", revision {idt.get('revision')}, firmware {idt.get('fw_major')}.{idt.get('fw_minor')}" if idt else ""),
-             f"Acquisition: 16 channels, {fr(st['settings']['sample_rate'])}, {st['settings']['depth']:,} samples "
-             f"= {ft(st['settings']['depth'] / st['settings']['sample_rate'])} per capture, threshold {st['settings']['threshold_v']} V",
+             f"Acquisition: {fr(acq['sample_rate'])}, {acq['depth']:,} samples "
+             f"= {ft(acq['depth'] / acq['sample_rate'])} per capture, threshold {acq['threshold_v']} V",
+             "Recorded channels: " + (", ".join(f"CH{c + 1:02d}" for c in rec) if rec else "all 16"),
+             "Hardware trigger: " + (f"{trigger_text(trig)} · {acq.get('trigger_position', 0.1) * 100:g} % pre-trigger · "
+                                     f"waits {acq.get('trigger_timeout', 10):g} s" if trig else "none (free-running)"),
+             f"PWM outputs: {pwm_txt}",
              f"Continuous run: {'ON' if st['continuous'] else 'off'} · recording to disk: {st['recording'] or 'off'}",
              f"Captures in memory: {len(caps)}" + (f" (ids {caps[0]['id']}…{caps[-1]['id']})" if caps else ""),
              f"Stats: {s.get('captures', 0)} captures, {s.get('skipped', 0)} skipped, {s.get('errors', 0)} errors"
              + (f", cycle {s['cycle_s']:.2f} s, coverage {s['coverage'] * 100:.0f} %" if s.get("cycle_s") else ""),
-             f"Settings: {st['settings']}",
+             f"Other settings: re-arm {acq['rearm']}, keep {acq['keep']}, stop_after {acq['stop_after'] or 'never'}, "
+             f"memory {acq['max_captures']} captures",
              f"Web UI: {URL}"]
     return "\n".join(lines)
 
@@ -437,11 +493,7 @@ async def configure_acquisition(sample_rate_mhz: float | None = None, duration_m
         body["threshold_v"] = threshold_v
     if channels is not None:
         body["channels"] = [ch_ok(c) for c in channels]
-    await post("/api/settings", body)
-    await asyncio.sleep(0.3)
-    new = (await status())["settings"]
-    if new["sample_rate"] != rate:
-        raise ToolError("settings were rejected by the backend — see analyzer_status / the web UI log")
+    new = (await apply_settings(body))["settings"]
     note = " (buffered on the device — captures take longer)" if rate > 20_000_000 else ""
     rec = new.get("channels") or []
     chs = ", ".join(f"CH{c + 1:02d}" for c in rec) if rec else "all 16 channels"
@@ -464,7 +516,7 @@ async def set_trigger(conditions: dict[str, str], position_percent: float = 10.0
         trig[str(ch_ok(int(k)))] = v
     if not trig:
         raise ToolError("give at least one condition, or use clear_trigger()")
-    await post("/api/settings", {"trigger": trig, "trigger_position": position_percent / 100,
+    await apply_settings({"trigger": trig, "trigger_position": position_percent / 100,
                                  "trigger_timeout": wait_s})
     names = {"R": "rising", "F": "falling", "C": "any edge", "1": "high", "0": "low"}
     desc = " AND ".join(f"CH{int(c) + 1:02d} {names[v]}" for c, v in trig.items())
@@ -474,7 +526,7 @@ async def set_trigger(conditions: dict[str, str], position_percent: float = 10.0
 @mcp.tool()
 async def clear_trigger() -> str:
     """Remove the hardware trigger (captures start immediately again)."""
-    await post("/api/settings", {"trigger": {}})
+    await apply_settings({"trigger": {}})
     return "Trigger cleared — captures start immediately."
 
 
@@ -486,8 +538,12 @@ async def pwm_start(output: int, freq_hz: float, duty_percent: float = 50.0) -> 
         raise ToolError("output must be 0 or 1")
     await ensure_ready()
     await post("/api/pwm", {"channel": output, "freq": freq_hz, "duty": duty_percent})
-    await asyncio.sleep(0.4)
-    p = (await status())["settings"].get("pwm", {}).get(str(output))
+    p = None
+    for _ in range(40):
+        p = (await status())["settings"].get("pwm", {}).get(str(output))
+        if p and p["freq"] == float(freq_hz) and p["duty"] == float(duty_percent):
+            break
+        await asyncio.sleep(0.1)
     if not p:
         raise ToolError("PWM was rejected — check the frequency (1 Hz … 20 MHz) and duty (0 … 100 %)")
     return f"PWM{output} running: {p['freq']:g} Hz, {p['duty']:g} % duty"
@@ -496,8 +552,14 @@ async def pwm_start(output: int, freq_hz: float, duty_percent: float = 50.0) -> 
 @mcp.tool()
 async def pwm_stop(output: int | None = None) -> str:
     """Stop PWM output 0, 1, or both (omit output)."""
-    for ch in ((0, 1) if output is None else (output,)):
+    chans = (0, 1) if output is None else (output,)
+    for ch in chans:
         await post("/api/pwm", {"channel": ch, "stop": True})
+    for _ in range(40):
+        pwm = (await status())["settings"].get("pwm", {})
+        if all(not pwm.get(str(ch)) for ch in chans):
+            break
+        await asyncio.sleep(0.1)
     return "PWM stopped" + ("" if output is None else f" on PWM{output}")
 
 
@@ -508,7 +570,7 @@ async def start_continuous(keep: Literal["all", "activity"] = "all", trigger_cha
     edges on trigger_channels (all channels if empty). stop_after>0 stops automatically;
     stop_on_activity stops at the first capture with activity. Captures appear in the web UI."""
     await ensure_ready()
-    await post("/api/settings", {"keep": keep, "keep_channels": chans_or_all(trigger_channels) if trigger_channels else [],
+    await apply_settings({"keep": keep, "keep_channels": chans_or_all(trigger_channels) if trigger_channels else [],
                                  "stop_after": stop_after, "stop_on_activity": stop_on_activity})
     await post("/api/start")
     return f"Continuous capture started (keep={keep}, stop_after={stop_after or 'never'}, stop_on_activity={stop_on_activity})."
@@ -523,16 +585,43 @@ async def stop_continuous() -> str:
 
 
 @mcp.tool()
-async def wait_for_activity(channels: list[int] | None = None, timeout_s: float = 30) -> str:
-    """Software trigger: capture continuously until a capture shows edges on `channels`
-    (any channel if empty), then stop and summarise that capture. Use it to catch an event
-    you are about to cause (button press, boot message …)."""
+async def wait_for_activity(channels: list[int] | None = None, timeout_s: float = 30,
+                            mode: Literal["auto", "hardware", "software"] = "auto",
+                            pre_trigger_percent: float = 10.0) -> str:
+    """Catch an event you are about to cause (button press, boot message …): capture until
+    `channels` (1-16; any channel if empty) show activity, then summarise that capture.
+    mode "hardware" (default for a single channel): the analyzer's own trigger on any edge
+    of that channel — the event lands exactly at pre_trigger_percent of the capture.
+    mode "software" (default for several / all channels): continuous captures until one
+    has edges (the event can fall into a gap between captures)."""
     await ensure_ready()
     old = (await status())["settings"]
     want = chans_or_all(channels)
     caps = await captures()
     last = caps[-1]["id"] if caps else 0
-    await post("/api/settings", {"keep": "activity", "keep_channels": want if channels else [],
+    hardware = mode == "hardware" or (mode == "auto" and channels is not None and len(want) == 1)
+    if hardware:
+        if len(want) != 1:
+            raise ToolError("hardware mode needs exactly one channel (the trigger ANDs conditions)")
+        keys = ("trigger", "trigger_position", "trigger_timeout")
+        await apply_settings({"trigger": {str(want[0]): "C"},
+                                     "trigger_position": pre_trigger_percent / 100,
+                                     "trigger_timeout": timeout_s})
+        try:
+            await post("/api/capture")
+            acq = (await status())["settings"]
+            wait = timeout_s + 10 + 1.5 * (acq["depth"] / acq["sample_rate"] + acq["depth"] * 2 / 30e6)
+            try:
+                meta = await wait_new_capture(last, wait)
+            except ToolError:
+                return f"No edge on CH{want[0] + 1:02d} within {timeout_s:.0f} s."
+        finally:
+            restore = {k: old[k] for k in keys}
+            await apply_settings(restore)
+            await settle(restore)
+        return (f"Triggered by the hardware trigger (any edge on CH{want[0] + 1:02d}, "
+                f"{pre_trigger_percent:g} % pre-trigger).\n" + await capture_summary(meta, channels))
+    await apply_settings({"keep": "activity", "keep_channels": want if channels else [],
                                  "stop_after": 0, "stop_on_activity": True})
     await post("/api/start")
     try:
@@ -543,9 +632,51 @@ async def wait_for_activity(channels: list[int] | None = None, timeout_s: float 
     finally:
         restore = {k: old[k] for k in ("keep", "keep_channels", "stop_after", "stop_on_activity")}
         await post("/api/stop")
-        await post("/api/settings", restore)
+        await apply_settings(restore)
         await settle(restore)
-    return "Triggered.\n" + await capture_summary(meta, channels)
+    return "Triggered (software: first capture with activity).\n" + await capture_summary(meta, channels)
+
+
+@mcp.tool()
+async def pwm_loopback_test(output: int = 0, channel: int = 3, freq_hz: float = 1000.0,
+                            duty_percent: float = 25.0) -> str:
+    """Self-test with a jumper from a PWM pin to a channel input: drive PWM `output`, capture
+    `channel` (1-16) at a suitable sample rate, measure frequency and duty, compare with the
+    requested values, then stop PWM and restore the acquisition settings. Default wiring:
+    PWM0 → header pin 2 = CH03."""
+    if output not in (0, 1):
+        raise ToolError("output must be 0 or 1")
+    if not 1 <= freq_hz <= 20_000_000:
+        raise ToolError("freq_hz must be 1 … 20 000 000")
+    await ensure_ready()
+    st = await status()
+    old = {k: st["settings"][k] for k in ("sample_rate", "depth", "channels", "trigger")}
+    rates = st.get("rates") or [20_000_000]
+    rate = next((r for r in rates if r >= freq_hz * 50 and r >= 20_000_000), rates[-1])
+    depth = int(min(max(rate / freq_hz * 40, 200_000), 50_000_000))
+    ch0 = ch_ok(channel)
+    try:
+        await apply_settings({"sample_rate": rate, "depth": depth, "channels": [ch0], "trigger": {}})
+        await post("/api/pwm", {"channel": output, "freq": freq_hz, "duty": duty_percent})
+        await asyncio.sleep(0.5)
+        caps = await captures()
+        last = caps[-1]["id"] if caps else 0
+        await post("/api/capture")
+        meta = await wait_new_capture(last, 30)
+        stt = (await get(f"/api/captures/{meta['id']}/stats", ch=str(ch0)))["channels"][str(ch0)]
+    finally:
+        await post("/api/pwm", {"channel": output, "stop": True})
+        await apply_settings(old)
+        await settle(old)
+    ideal = 200e6 / round(200e6 / freq_hz)          # PWM runs in 5 ns steps
+    mf, md = stt.get("frequency_hz"), stt.get("duty_cycle")
+    if not stt["edges"] or mf is None:
+        return (f"FAIL — no PWM signal on CH{channel:02d} ({stt['edges']} edges). Check the jumper from "
+                f"PWM{output} to header pin {channel - 1}.")
+    ok = abs(mf - ideal) / ideal < 0.005 and md is not None and abs(md * 100 - duty_percent) < 1.5
+    return (f"{'PASS' if ok else 'FAIL'} — PWM{output} → CH{channel:02d} at {fr(rate)}: "
+            f"requested {freq_hz:g} Hz / {duty_percent:g} %, measured {mf:,.1f} Hz (ideal {ideal:,.1f}) / "
+            f"{(md or 0) * 100:.2f} % over {stt['edges']} edges")
 
 
 # ---------------------------------------------------------------------------
@@ -655,7 +786,7 @@ async def uart_monitor(channel: int, baud: int = 115200, duration_s: float = 5, 
     old = {k: st["settings"][k] for k in ("keep", "keep_channels", "stop_after", "stop_on_activity")}
     if not was_running:
         # don't inherit a stop_after / trigger left over from an earlier start_continuous()
-        await post("/api/settings", {"keep": "all", "keep_channels": [], "stop_after": 0, "stop_on_activity": False})
+        await apply_settings({"keep": "all", "keep_channels": [], "stop_after": 0, "stop_on_activity": False})
         await post("/api/start")
     lines, partial, n = [], "", 0
     end = time.monotonic() + duration_s
@@ -685,7 +816,7 @@ async def uart_monitor(channel: int, baud: int = 115200, duration_s: float = 5, 
     finally:
         if not was_running:
             await post("/api/stop")
-            await post("/api/settings", old)
+            await apply_settings(old)
             await settle(old)
     if partial:
         lines.append(f"(unterminated) {partial}")
@@ -816,8 +947,11 @@ async def export_capture(path: str, fmt: Literal["sr", "vcd", "csv"] = "sr", cap
 async def recording(on: bool) -> str:
     """Start or stop saving every new capture to disk (data/recordings/<date-time>/)."""
     await post("/api/record", {"on": on})
-    await asyncio.sleep(0.3)
-    st = await status()
+    for _ in range(40):
+        st = await status()
+        if bool(st["recording"]) == bool(on):
+            break
+        await asyncio.sleep(0.1)
     return f"Recording {'ON → ' + st['recording'] if st['recording'] else 'off'}"
 
 
