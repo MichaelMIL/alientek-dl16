@@ -292,14 +292,23 @@ class ATK:
         """Start PWM output 0 or 1 (header pins PWM0 / PWM1, 3.3 V, 1 Hz … 20 MHz)."""
         if self.state == "capturing":
             raise ATKError("cannot change PWM during a capture")
+        self._fpga_prepare()
         self._write(P.pwm_command(channel, freq_hz, duty_percent), f"PWM{channel} start")
         self._drain(512, self.drain_ms, quiet=1)
 
     def pwm_stop(self, channel: int | None = None):
         """Stop PWM output 0, 1, or both (None)."""
+        self._fpga_prepare()
         for ch in ((0, 1) if channel is None else (channel,)):
             self._write(P.pwm_stop_command(ch), f"PWM{ch} stop")
         self._drain(512, self.drain_ms, quiet=1)
+
+    def _fpga_prepare(self):
+        """CMD_CFG_1 before an FPGA command outside the capture sequence — without it the
+        device ignores the command (the vendor app sends it 100 ms before every PWM change)."""
+        self._write(P.CMD_CFG_1, "CFG_1")
+        self._drain(512, self.drain_ms, quiet=1)
+        time.sleep(0.1)
 
     # -- capture -----------------------------------------------------------
     def capture(self, timeout: float | None = None, rearm: str | None = None,

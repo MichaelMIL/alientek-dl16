@@ -125,9 +125,9 @@ stop:   [(ch + 1) << 4]                                          ch 0 = PWM0, 1 
 Vendor range 1 Hz … 20 MHz, 3.3 V. The two "PARAM" commands of the boot sequence are the
 stops for both outputs.
 
-**Status:** the stop encoding is confirmed (matches captured commands); the start command is
-accepted by the device but no output was seen yet on a PWM0 → channel-2 jumper (2026-11-28) —
-unverified.
+**Send `CMD_CFG_1` first** (the vendor app waits 100 ms after it). Without it the device
+silently ignores a PWM command sent outside the capture sequence. Verified with a PWM0 →
+channel 2 jumper: 1 kHz … 20 MHz exact (to the 5 ns step), duty within 0.04 %.
 
 ## 4. Responses
 

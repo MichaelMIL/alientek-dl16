@@ -457,7 +457,13 @@ UART bit) with up to 8 channels, as in the vendor spec; indices 0 and 15 fall ba
 ticks (`200 MHz / freq`), `pwmStop(ch)` sends `[(ch + 1) << 4]`. That made sense of two boot
 commands named `CMD_PARAM_EF` / `CMD_PARAM_C9` since phase 1: they are **PWM1 stop and PWM0
 stop** — `pwm_stop_command(1)` and `(0)` reproduce them byte for byte. (Their names came from
-the last byte of their checksums.)
+the last byte of their checksums.) The first hardware test with a PWM0 → channel 2 jumper
+showed nothing, although the device accepted every command. The answer came from logging the
+vendor app's USB traffic without root, via an `LD_PRELOAD` shim around `libusb_submit_transfer`
+([`tools/usblog/`](../tools/usblog)): ATK's PWM bytes were identical to ours, but it sends
+`CMD_CFG_1` 100 ms before each one — the same command that precedes `0x11` / `0x12` in every
+capture. With that added, the analyzer measured its own PWM output exactly from 1 kHz to
+20 MHz (at up to 1 GS/s).
 
 **The power-up myth.** ATK-Logic's connect sequence (`ConnectDevice::CheckDeviceCreanInfo`)
 is: probe, `GetDeviceData` (`0x10`), `CloseAllPWM` (two `0x17` stops) — exactly what our boot
