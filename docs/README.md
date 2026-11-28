@@ -7,6 +7,18 @@
 | [python-library.md](python-library.md) | `atk_driver` / `atk_analysis` API, file formats, `atk_record.py` CLI, other scripts |
 | [web-app.md](web-app.md) | The **ATK Logic** web app — usage guide with screenshots, keyboard shortcuts, HTTP/WebSocket API, architecture |
 | [hardware.md](hardware.md) | The DL16 Plus (photos, specs, pinout) and the D1 mini test-signal rig (wiring, firmware, flashing) |
+| **Presentation** — [PDF](presentation/alientek-dl16-presentation.pdf) · [HTML](presentation/index.html) | 20-slide deck: the repo and how we took control of the device, step by step |
+
+### Presentation
+
+The PDF opens directly on GitHub. The HTML version is the source: open
+`docs/presentation/index.html` in a browser (← / → or space to navigate, `F` for full
+screen, `#7` in the URL jumps to slide 7). To re-export the PDF after editing:
+
+```bash
+google-chrome --headless=new --no-pdf-header-footer \
+  --print-to-pdf=docs/presentation/alientek-dl16-presentation.pdf docs/presentation/index.html
+```
 
 ## Images
 

@@ -72,6 +72,7 @@ this project's code.
 | [docs/python-library.md](docs/python-library.md) | Driver / analysis API, recorder CLI, file formats |
 | [docs/web-app.md](docs/web-app.md) | Web app guide and API |
 | [docs/hardware.md](docs/hardware.md) | The analyzer and the D1 mini test rig |
+| [Presentation (PDF)](docs/presentation/alientek-dl16-presentation.pdf) | 20 slides: the project and how we took control of the device |
 
 ## How it works, in one picture
 

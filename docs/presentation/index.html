@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Taking Control of the DL16</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #151b23; --panel2: #1c2430; --line: #2a3441;
+    --text: #e8edf3; --muted: #93a1b3; --faint: #5f6d80;
+    --accent: #4f8cff; --green: #3ccf91; --orange: #f5a04b; --red: #ff6b78; --purple: #a78bfa;
+    --sans: Inter, "Segoe UI", system-ui, -apple-system, Roboto, "Noto Sans", sans-serif;
+    --mono: "JetBrains Mono", "Cascadia Code", ui-monospace, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #05070a; color: var(--text); font-family: var(--sans); overflow: hidden; }
+  .deck { position: absolute; left: 50%; top: 50%; width: 1280px; height: 720px; transform-origin: center center; }
+  .slide {
+    position: absolute; inset: 0; padding: 56px 72px; background: var(--bg);
+    display: none; flex-direction: column; overflow: hidden;
+    background-image: radial-gradient(1200px 500px at 110% -10%, rgba(79,140,255,.13), transparent 60%),
+                      radial-gradient(900px 400px at -10% 110%, rgba(60,207,145,.08), transparent 60%);
+  }
+  .slide.active { display: flex; }
+  .kicker { font: 600 13px var(--mono); letter-spacing: 2.5px; text-transform: uppercase; color: var(--accent); margin-bottom: 10px; }
+  h1 { font-size: 56px; line-height: 1.05; margin: 0 0 18px; letter-spacing: -1px; }
+  h2 { font-size: 38px; line-height: 1.12; margin: 0 0 22px; letter-spacing: -.5px; }
+  h3 { font-size: 20px; margin: 0 0 8px; }
+  p, li { font-size: 21px; line-height: 1.45; color: var(--muted); }
+  p { margin: 0 0 14px; }
+  ul { margin: 0; padding-left: 24px; }
+  li { margin-bottom: 9px; }
+  b, strong { color: var(--text); }
+  code, .mono { font-family: var(--mono); font-size: .9em; color: #cfe0ff; }
+  .grow { flex: 1; min-height: 0; }
+  .row { display: flex; gap: 32px; align-items: stretch; }
+  .col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .center { display: flex; align-items: center; justify-content: center; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; }
+  .card p, .card li { font-size: 18px; }
+  .imgcard { background: #fff; border-radius: 14px; padding: 10px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .imgcard img, .shot img { max-width: 100%; max-height: 100%; display: block; }
+  .shot { border-radius: 12px; overflow: hidden; border: 1px solid var(--line); box-shadow: 0 18px 40px rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; background: #0b0e13; }
+  pre {
+    margin: 0; background: #0a0e14; border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px;
+    font: 15.5px/1.55 var(--mono); color: #d7e3f4; overflow: hidden; white-space: pre;
+  }
+  pre .c { color: var(--faint); } pre .g { color: var(--green); } pre .o { color: var(--orange); } pre .a { color: #8fb6ff; } pre .r { color: var(--red); }
+  .tag { display: inline-block; font: 600 12px var(--mono); padding: 3px 9px; border-radius: 6px; margin-right: 6px; }
+  .num { font-size: 54px; font-weight: 800; letter-spacing: -1.5px; color: var(--text); line-height: 1; }
+  .numlabel { font-size: 16px; color: var(--muted); margin-top: 8px; }
+  .step { display: inline-flex; align-items: center; gap: 10px; font: 600 14px var(--mono); color: var(--green); margin-bottom: 8px; }
+  .step i { font-style: normal; width: 28px; height: 28px; border-radius: 50%; background: var(--green); color: #07130d; display: grid; place-items: center; font-size: 14px; }
+  .bad { color: var(--red); } .good { color: var(--green); }
+  table { border-collapse: collapse; width: 100%; font-size: 19px; }
+  th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); color: var(--muted); }
+  th { color: var(--text); font-size: 15px; text-transform: uppercase; letter-spacing: 1px; }
+  td.hl { color: var(--green); font-weight: 700; }
+  .footer { position: absolute; left: 72px; right: 72px; bottom: 22px; display: flex; justify-content: space-between; font: 12px var(--mono); color: var(--faint); }
+  .pill { display: inline-block; padding: 6px 14px; border-radius: 99px; border: 1px solid var(--line); background: var(--panel2); font: 14px var(--mono); color: var(--muted); margin: 0 8px 8px 0; }
+  .callout { border-left: 4px solid var(--accent); padding: 12px 18px; background: rgba(79,140,255,.08); border-radius: 0 10px 10px 0; font-size: 20px; color: var(--text); }
+  .callout.green { border-color: var(--green); background: rgba(60,207,145,.08); }
+  .callout.red { border-color: var(--red); background: rgba(255,107,120,.08); }
+  /* chrome */
+  .progress { position: fixed; left: 0; bottom: 0; height: 3px; background: var(--accent); transition: width .25s; z-index: 10; }
+  .counter { position: fixed; right: 16px; bottom: 12px; font: 12px var(--mono); color: #6b778a; z-index: 10; }
+  .hint { position: fixed; left: 16px; bottom: 12px; font: 12px var(--mono); color: #4b5565; z-index: 10; }
+  @media print {
+    @page { size: 1280px 720px; margin: 0; }
+    html, body { overflow: visible; background: var(--bg); height: auto; }
+    .deck { position: static; transform: none !important; width: 1280px; height: auto; }
+    .slide { display: flex !important; position: relative; width: 1280px; height: 720px; page-break-after: always; break-after: page; }
+    .progress, .counter, .hint { display: none; }
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+<div class="deck" id="deck">
+
+<!-- 1 · title -->
+<section class="slide">
+  <div class="row grow" style="align-items:center">
+    <div class="col" style="flex:1.25">
+      <div class="kicker">Reverse engineering · USB · Python</div>
+      <h1>Taking control of the<br>ATK DL16 Plus</h1>
+      <p style="font-size:24px;max-width:620px">How a closed USB logic analyzer became an open Python driver, a protocol spec and a browser-based analyzer app.</p>
+      <div style="margin-top:22px">
+        <span class="pill">16 channels</span><span class="pill">20 MS/s</span><span class="pill">0 frames lost</span><span class="pill">MIT</span>
+      </div>
+      <p class="mono" style="margin-top:22px;font-size:16px;color:var(--accent)">github.com/MichaelMIL/alientek-dl16</p>
+    </div>
+    <div class="col center">
+      <img src="../images/device_top.png" alt="ATK DL16" style="width:420px;border-radius:18px;box-shadow:0 30px 60px rgba(0,0,0,.6)">
+    </div>
+  </div>
+</section>
+
+<!-- 2 · the problem -->
+<section class="slide">
+  <div class="kicker">The starting point</div>
+  <h2>A capable device, locked behind one app</h2>
+  <div class="row grow">
+    <div class="col">
+      <ul>
+        <li><b>ALIENTEK ATK DL16 Plus</b> — 16-channel logic analyzer, USB-C, FPGA inside</li>
+        <li>Only works with the vendor's <b>ATK-Logic</b> desktop app</li>
+        <li><b>No protocol documentation</b>, no SDK, no sigrok support</li>
+        <li>USB ID <code>1a86:ffcc</code>, one vendor-specific interface, two bulk endpoints</li>
+      </ul>
+      <div class="callout" style="margin-top:22px"><b>Goal:</b> drive the analyzer from our own Python code — boot it, capture, decode — and build better tools on top.</div>
+    </div>
+    <div class="col" style="flex:.9;gap:18px">
+      <div class="shot" style="background:#111"><img src="../images/device_header.png" alt="header"></div>
+      <div class="card">
+        <p style="margin:0"><b>The only source of truth:</b> the USB traffic between ATK-Logic and the device.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 3 · what's in the repo -->
+<section class="slide">
+  <div class="kicker">The repository</div>
+  <h2>What we ended up with</h2>
+  <div class="row grow">
+    <div class="col" style="flex:.85;gap:12px">
+      <div class="card"><h3><span class="tag" style="background:#f5a04b33;color:var(--orange)">driver</span>atk_driver.py</h3><p style="margin:0">boot, capture, re-arm — libusb1 async streaming</p></div>
+      <div class="card"><h3><span class="tag" style="background:#a78bfa33;color:var(--purple)">analysis</span>atk_analysis.py</h3><p style="margin:0">edge lists, UART / SPI / I²C, .sr / .vcd / .csv</p></div>
+      <div class="card"><h3><span class="tag" style="background:#3ccf9133;color:var(--green)">app</span>atk_server.py + web/</h3><p style="margin:0">browser analyzer: live console, recording, search</p></div>
+      <div class="card"><h3><span class="tag" style="background:#4f8cff33;color:var(--accent)">docs</span>docs/</h3><p style="margin:0">RE story, protocol spec, guides, this deck</p></div>
+    </div>
+    <div class="col shot"><img src="../images/webapp_overview.png" alt="web app"></div>
+  </div>
+</section>
+
+<!-- 4 · method -->
+<section class="slide">
+  <div class="kicker">Method</div>
+  <h2>Listen, replay, verify</h2>
+  <div class="row grow" style="gap:22px">
+    <div class="col card"><div class="step"><i>1</i>SNIFF</div><h3>usbmon + Wireshark</h3><p>Record everything ATK-Logic says to the device while it boots and captures.</p></div>
+    <div class="col card"><div class="step"><i>2</i>READ</div><h3>tshark + <code>uniq -c</code></h3><p>Collapse thousands of frames into a readable conversation of a few dozen lines. The single most useful trick.</p></div>
+    <div class="col card"><div class="step"><i>3</i>REPLAY</div><h3>Python + libusb</h3><p>Send the same bytes ourselves and watch what the device does differently.</p></div>
+    <div class="col card"><div class="step"><i>4</i>VERIFY</div><h3>A known signal</h3><p>An ESP8266 printing <code>hello world</code> tells us exactly what the samples should look like.</p></div>
+  </div>
+  <pre style="margin-top:22px">tshark -r atk_live_capture.analyzer.pcapng -Y '<span class="a">usb.device_address==14 &amp;&amp; usb.transfer_type==0x03</span>' \
+       -T fields -e usb.endpoint_address -e usb.data_len -e usb.capdata | cut -c1-60 | <span class="g">uniq -c</span></pre>
+</section>
+
+<!-- 5 · boot -->
+<section class="slide">
+  <div class="kicker">Step 1 · The boot conversation</div>
+  <h2>Six phases, mostly static bytes</h2>
+  <div class="row grow">
+    <div class="col" style="flex:1.2">
+<pre><span class="a">→</span> CMD_PROBE   0a 81 0b             <span class="c">510 B</span>
+<span class="g">←</span> ff ff ff …                       <span class="c">not ready, ask again</span>
+<span class="g">←</span> 0a 81 01 61 01 09 02 00          <span class="c">rev 'a', firmware 9.2</span>
+<span class="a">→</span> CMD_CFG_0 / CMD_CFG_1  0a 87 0x 0b
+<span class="g">←</span> 0a 87 01 NN                      <span class="c">ack + session counter</span>
+<span class="a">→</span> CMD_FPGA    <span class="o">2048 B</span>, type 0x10
+<span class="g">←</span> 0a 02 10 02 36 …                 <span class="c">capability</span>
+<span class="a">→</span> PARAM_EF, PARAM_C9, CMD_START
+<span class="g">←</span> ack                              <span class="c">ready … then silence</span></pre>
+    </div>
+    <div class="col">
+      <ul>
+        <li>Responses were <b>byte-identical across sessions</b> → commands can be replayed</li>
+        <li>Short commands: only <b>8 bytes matter</b> — the other 502 are leftover host memory</li>
+        <li><code>0xFF × 512</code> = "not ready"</li>
+        <li>An ack counter survives across program runs</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- 6 · silent device -->
+<section class="slide">
+  <div class="kicker">Step 2 · The device that wouldn't answer</div>
+  <h2>Our replay was ignored — until ATK had run once</h2>
+  <div class="row grow">
+    <div class="col">
+      <p>Writes succeeded, but <b>every read timed out</b>. An old log showed answers only right after the vendor app had been running.</p>
+      <div class="callout"><b>Hypothesis:</b> the FPGA needs a vendor initialisation after every power-up.</div>
+      <p style="margin-top:18px">Closing ATK-Logic normally <span class="bad">de-initialised</span> the device again. Killing it hard did not:</p>
+<pre>ATK-Logic &amp;   <span class="c"># wait for its "connected" log line:</span>
+<span class="o">设备连接成功:DL16 Plus,端口:9,速度:2.0,MFW:19,FFW:222</span>
+kill <span class="r">-9</span> $!      <span class="c"># SIGKILL keeps the FPGA initialised</span></pre>
+    </div>
+    <div class="col" style="flex:.7;justify-content:center;gap:16px">
+      <div class="card"><div class="num">1×</div><div class="numlabel">per power-up — automated in <code>ATK.init()</code></div></div>
+      <div class="card"><div class="num">2.0</div><div class="numlabel">"速度" in that log = USB 2.0 speed — important later</div></div>
+    </div>
+  </div>
+</section>
+
+<!-- 7 · live trace -->
+<section class="slide">
+  <div class="kicker">Step 3 · Capture the thing you want to reproduce</div>
+  <h2>Boot traces can't show how a capture starts</h2>
+  <div class="row grow">
+    <div class="col" style="flex:1.3">
+<pre><span class="c">t=17.50</span>  <span class="a">→</span> CMD_CFG_1                      <span class="c">user pressed Start</span>
+         <span class="g">←</span> 12 × 512 B arm-status blocks
+<span class="c">t=17.72</span>  <span class="a">→</span> <span class="o">type 0x11</span>  00 00 0a 11 98 00 0b d0 …
+         host queues ~30 × 16 KB IN transfers
+<span class="c">t=17.79</span>  <span class="a">→</span> <span class="o">type 0x12</span>  00 00 0a 12 ff ff b5 6e …
+         <span class="g">←</span> 0a 04 …                      <span class="c">stream starts at once</span>
+         <span class="g">←</span> 1232 × 16 KB 0a 01 …          <span class="c">~20 MB of samples</span>
+         <span class="g">←</span> 0a 06 …                      <span class="c">end</span>
+<span class="c">t=18.30</span>  <span class="a">→</span> <span class="o">type 0x15</span>                      <span class="c">stop</span></pre>
+    </div>
+    <div class="col">
+      <p>We had wrongly called <code>0x11</code> / <code>0x12</code> <b>"phantom" commands</b> — they were simply never in the boot-only traces.</p>
+      <div class="callout green">One trace of a <b>real capture</b> revealed the whole recipe: CFG_1 → 0x11 → 0x12 → stream → 0x15.</div>
+      <p style="margin-top:16px">…but replaying it still produced nothing.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 8 · four records -->
+<section class="slide">
+  <div class="kicker">Step 4 · The hidden bytes</div>
+  <h2>Each 2048-byte command is four records — we sent one</h2>
+  <div class="grow imgcard" style="margin-bottom:16px"><img src="../images/command_layout.svg" alt="command layout"></div>
+  <div class="row" style="gap:20px">
+    <div class="callout red" style="flex:1;font-size:18px">Our code zero-filled records 1–3 of every long command except one. The device <b>silently ignored</b> them.</div>
+    <div class="callout green" style="flex:1;font-size:18px">Rebuilt all commands from the trace, verified <b>byte-for-byte</b>. Words interleave into <code>0a type len payload tail</code>.</div>
+  </div>
+</section>
+
+<!-- 9 · async -->
+<section class="slide">
+  <div class="kicker">Step 5 · Feeding the firehose</div>
+  <h2>The stream started — and died after 48 KB</h2>
+  <div class="row grow">
+    <div class="col" style="flex:1.25;gap:16px">
+      <div class="imgcard" style="height:250px"><img src="../images/reader_comparison.svg" alt="reader comparison"></div>
+      <p>ATK keeps <b>~30 reads queued</b>. We had <b>one blocking read</b> at a time. At ~40 MB/s over USB 2.0, the gaps overflow the device's FIFO and it aborts.</p>
+    </div>
+    <div class="col" style="gap:14px;justify-content:center">
+<pre><span class="c"># libusb async: 32 transfers in flight</span>
+for _ in range(32):
+    t = h.getTransfer()
+    t.setBulk(0x81, 16384, callback=cb)
+    t.submit()
+write(CMD_TRIGGER_CFG)  <span class="c"># 0x12</span></pre>
+      <div class="card"><div class="num good">21.4 MB</div><div class="numlabel">first try — 9 856 frames, 0 errors</div></div>
+    </div>
+  </div>
+</section>
+
+<!-- 10 · stream format -->
+<section class="slide">
+  <div class="kicker">Step 6 · Reading the stream</div>
+  <h2>The "sequence number" was a channel number</h2>
+  <div class="grow imgcard" style="margin-bottom:14px"><img src="../images/stream_frame.svg" alt="stream format"></div>
+  <p style="margin:0">Word 2 counted 0–15 and wrapped exactly 615 times in 9 856 frames — <b>16 channels × 616 frames, nothing lost</b>. Data is sent one frame per channel, in rotation.</p>
+</section>
+
+<!-- 11 · ground truth -->
+<section class="slide">
+  <div class="kicker">Step 7 · Ground truth</div>
+  <h2>A cheap ESP8266 board printing "hello world" settled it</h2>
+  <div class="row grow">
+    <div class="col" style="flex:1.1;gap:14px">
+      <div class="imgcard" style="flex:1"><img src="../images/wiring.svg" alt="wiring"></div>
+    </div>
+    <div class="col">
+      <ul>
+        <li><b>Trailer:</b> every frame ends <code>00 0b</code> — not samples. Flat channels went from 2 591 false edges to <b>0</b></li>
+        <li><b>Bit order:</b> LSB-first gave clean pulse widths; MSB-first gave noise</li>
+        <li><b>Sample rate:</b> one UART bit = <b>173.6 samples</b><br><code>173.6 × 115 200 = 20.0 MS/s</code></li>
+        <li>Later confirmed by the vendor spec: <i>"Stream: 20 MHz @ 16 ch"</i></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- 12 · decoded -->
+<section class="slide">
+  <div class="kicker">Proof</div>
+  <h2>Decoded from our own samples</h2>
+  <div class="grow imgcard"><img src="../images/uart_hello.svg" alt="uart decode"></div>
+</section>
+
+<!-- 13 · continuous -->
+<section class="slide">
+  <div class="kicker">Step 8 · Continuous capture</div>
+  <h2>Cutting the re-arm from 3.5 s to 0.65 s</h2>
+  <div class="row grow">
+    <div class="col" style="flex:1.2">
+      <table>
+        <tr><th>re-arm variant</th><th>works</th><th>s / capture</th></tr>
+        <tr><td>vendor sequence (1.7 s wait)</td><td class="good">✓</td><td>3.52</td></tr>
+        <tr><td>wait 0.2 s</td><td class="good">✓</td><td>1.96</td></tr>
+        <tr><td>no wait</td><td class="good">✓</td><td>1.77</td></tr>
+        <tr><td>STOP only</td><td class="good">✓</td><td>1.03</td></tr>
+        <tr><td>STOP only + short drains</td><td class="good">✓</td><td class="hl">0.65</td></tr>
+      </table>
+    </div>
+    <div class="col" style="justify-content:center;gap:16px">
+      <div class="card"><div class="num">~75 %</div><div class="numlabel">of time recorded: 500 ms windows, ~150–200 ms gaps</div></div>
+      <p>Gap-free would need &gt; 40 MB/s — already the practical USB 2.0 limit.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 14 · full recipe -->
+<section class="slide">
+  <div class="kicker">Control achieved</div>
+  <h2>The full recipe</h2>
+  <div class="row grow">
+    <div class="col imgcard" style="flex:1.35"><img src="../images/capture_sequence.svg" alt="sequence"></div>
+    <div class="col" style="justify-content:center">
+      <ol style="padding-left:24px;margin:0">
+        <li>Vendor app once per power-up (automated)</li>
+        <li>Probe → CFG → FPGA → params → START</li>
+        <li>CFG_1 → <b>0x11</b> → queue 32 reads → <b>0x12</b></li>
+        <li>Read 9 856 frames ≈ 0.5 s</li>
+        <li><b>0x15</b> STOP → loop</li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<!-- 15 · library -->
+<section class="slide">
+  <div class="kicker">Using it · Python</div>
+  <h2>A capture and a UART decode in a few lines</h2>
+  <div class="row grow">
+    <div class="col" style="flex:1.2;gap:16px">
+<pre><span class="a">from</span> atk_driver <span class="a">import</span> ATK
+<span class="a">import</span> atk_analysis <span class="a">as</span> A
+
+<span class="a">with</span> ATK() <span class="a">as</span> dev:
+    dev.init()            <span class="c"># boots (vendor init only if needed)</span>
+    cap = dev.capture()   <span class="c"># 16 ch × 10 M samples @ 20 MS/s</span>
+
+sigs = A.signals_from_packed(cap.packed)
+uart = A.decode_uart(sigs[1], cap.rate, baud=115200)   <span class="c"># CH02</span>
+print(<span class="g">""</span>.join(a[<span class="g">"text"</span>] <span class="a">for</span> a <span class="a">in</span> uart))</pre>
+<pre><span class="g">hello world\r\n</span></pre>
+    </div>
+    <div class="col">
+      <ul>
+        <li>Signals stored as <b>edge lists</b> — 78 edges instead of 1.25 MB</li>
+        <li>Decoders: <b>UART · SPI · I²C</b></li>
+        <li>Export: <b>.sr</b> (PulseView), <b>.vcd</b>, <b>.csv</b></li>
+        <li><code>atk_record.py</code> — headless continuous recorder</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- 16 · web app -->
+<section class="slide">
+  <div class="kicker">Using it · Web app</div>
+  <h2>A browser-based analyzer on top</h2>
+  <div class="row grow" style="gap:20px">
+    <div class="col shot" style="flex:1.35"><img src="../images/webapp_measure.png" alt="measurement"></div>
+    <div class="col" style="gap:16px">
+      <div class="shot"><img src="../images/webapp_light.png" alt="light theme"></div>
+      <ul style="font-size:18px">
+        <li>Single &amp; continuous capture, live serial console</li>
+        <li>Zoom, cursors, pulse / period / duty on hover</li>
+        <li>Decoders, search, recording, exports, themes</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- 17 · numbers -->
+<section class="slide">
+  <div class="kicker">Results</div>
+  <h2>By the numbers</h2>
+  <div class="row grow" style="gap:20px;align-items:center">
+    <div class="col card"><div class="num">16</div><div class="numlabel">channels at once</div></div>
+    <div class="col card"><div class="num">20 MS/s</div><div class="numlabel">per channel</div></div>
+    <div class="col card"><div class="num">0</div><div class="numlabel">frames lost</div></div>
+  </div>
+  <div class="row grow" style="gap:20px;align-items:center">
+    <div class="col card"><div class="num">0.65 s</div><div class="numlabel">per 500 ms capture</div></div>
+    <div class="col card"><div class="num">3.6 KB</div><div class="numlabel">per recorded capture (vs 20 MB raw)</div></div>
+    <div class="col card"><div class="num">3</div><div class="numlabel">protocol decoders</div></div>
+  </div>
+</section>
+
+<!-- 18 · open problems -->
+<section class="slide">
+  <div class="kicker">What's next</div>
+  <h2>Still locked</h2>
+  <div class="row grow">
+    <div class="col">
+      <div class="card" style="margin-bottom:16px"><h3>🔒 The 4-byte command tail</h3><p style="margin:0">Behaves like a CRC, but no standard CRC-32 variant matches. Until it's cracked, sample rate, depth and hardware triggers are fixed.</p></div>
+      <div class="card"><h3>🔒 The power-up init</h3><p style="margin:0">Still borrowed from the vendor app for a few seconds per power-up.</p></div>
+    </div>
+    <div class="col">
+      <div class="card" style="margin-bottom:16px"><h3>Unexplored</h3><p style="margin:0">Buffer mode (up to 500 MS/s), input threshold, PWM outputs.</p></div>
+      <div class="callout"><b>Next step:</b> record vendor traces at different rates and depths — pairs differing in one field make CRC solvers work.</div>
+    </div>
+  </div>
+</section>
+
+<!-- 19 · lessons -->
+<section class="slide">
+  <div class="kicker">Takeaways</div>
+  <h2>Lessons learned</h2>
+  <div class="row grow" style="gap:22px">
+    <div class="col" style="gap:16px">
+      <div class="card"><h3>Capture what you want to reproduce</h3><p style="margin:0">Boot traces could never show how a capture starts.</p></div>
+      <div class="card"><h3>Look at whole packets</h3><p style="margin:0">The first 16 bytes hid the bug in bytes 512–1543.</p></div>
+      <div class="card"><h3>"Not in the trace" ≠ "doesn't exist"</h3><p style="margin:0">The "phantom" commands were just never captured.</p></div>
+    </div>
+    <div class="col" style="gap:16px">
+      <div class="card"><h3>Timing is part of the protocol</h3><p style="margin:0">Same bytes; success depended on queued reads.</p></div>
+      <div class="card"><h3>Use a known signal</h3><p style="margin:0">"hello world" answered three questions in minutes.</p></div>
+      <div class="card"><h3>Name things after you understand them</h3><p style="margin:0"><code>CMD_PARAM_EF</code> was named after a checksum byte.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- 20 · end -->
+<section class="slide">
+  <div class="row grow" style="align-items:center">
+    <div class="col">
+      <div class="kicker">Thanks</div>
+      <h1>Open driver, open docs</h1>
+      <p style="font-size:24px">Code, protocol reference and the full reverse-engineering write-up:</p>
+      <p class="mono" style="font-size:26px;color:var(--accent)">github.com/MichaelMIL/alientek-dl16</p>
+      <div style="margin-top:18px">
+        <span class="pill">docs/reverse-engineering.md</span><span class="pill">docs/protocol.md</span>
+        <span class="pill">docs/python-library.md</span><span class="pill">docs/web-app.md</span>
+      </div>
+      <p style="font-size:14px;color:var(--faint);margin-top:26px">MIT licensed. Not affiliated with ALIENTEK; product photos © ALIENTEK.</p>
+    </div>
+    <div class="col center" style="flex:.8">
+      <div class="shot" style="width:460px"><img src="../images/webapp_uart_zoom.png" alt="decoded"></div>
+    </div>
+  </div>
+</section>
+
+</div>
+<div class="progress" id="progress"></div>
+<div class="counter" id="counter"></div>
+<div class="hint">← → / space · F fullscreen</div>
+
+<script>
+  const slides = [...document.querySelectorAll(".slide")];
+  const deck = document.getElementById("deck");
+  let cur = 0;
+  function fit() {
+    const s = Math.min(innerWidth / 1280, innerHeight / 720);
+    deck.style.transform = `translate(-50%, -50%) scale(${s})`;
+  }
+  function show(i) {
+    cur = Math.max(0, Math.min(slides.length - 1, i));
+    slides.forEach((el, k) => el.classList.toggle("active", k === cur));
+    document.getElementById("counter").textContent = `${cur + 1} / ${slides.length}`;
+    document.getElementById("progress").style.width = `${(cur + 1) / slides.length * 100}%`;
+    history.replaceState(null, "", "#" + (cur + 1));
+  }
+  addEventListener("keydown", (e) => {
+    if (["ArrowRight", "PageDown", " ", "Enter"].includes(e.key)) { e.preventDefault(); show(cur + 1); }
+    else if (["ArrowLeft", "PageUp", "Backspace"].includes(e.key)) { e.preventDefault(); show(cur - 1); }
+    else if (e.key === "Home") show(0);
+    else if (e.key === "End") show(slides.length - 1);
+    else if (e.key === "f" || e.key === "F") document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+  });
+  addEventListener("click", (e) => show(cur + (e.clientX > innerWidth / 3 ? 1 : -1)));
+  let tx = null;
+  addEventListener("touchstart", (e) => { tx = e.touches[0].clientX; }, { passive: true });
+  addEventListener("touchend", (e) => { if (tx == null) return; const d = e.changedTouches[0].clientX - tx; if (Math.abs(d) > 40) show(cur + (d < 0 ? 1 : -1)); tx = null; });
+  addEventListener("resize", fit);
+  fit();
+  show((parseInt(location.hash.slice(1)) || 1) - 1);
+</script>
+</body>
+</html>
