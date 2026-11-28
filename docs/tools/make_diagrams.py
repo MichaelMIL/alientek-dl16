@@ -179,7 +179,7 @@ def stream_frame():
 
     # capture layout
     y2 = 200
-    s.text(24, y2, "One capture (10 M samples / channel, 500 ms at 20 MS/s) = 11 056 frames ≈ 22.6 MB",
+    s.text(24, y2, "A default capture (16 channels, 10 M samples each = 500 ms at 20 MS/s) = 11 056 frames ≈ 22.6 MB",
            size=13, color=MUTED)
     y2 += 18
     seq = [("0a04", "header", BLUE, 70), ("0a03", "", TEAL, 52)]
@@ -207,10 +207,10 @@ def stream_frame():
 
     # numbers table
     y3 = 340
-    rows = [("data frames", "16 × (615 + 1) = 9 856"),
+    rows = [("data frames", "enabled channels × ⌈depth/8 ÷ 2032⌉ — default 16 × (615 + 1) = 9 856"),
             ("bytes / channel", "615 × 2032 + 336 = 1 250 016 → first 1 250 000 used (= 10 000 000 samples)"),
             ("last 16 bytes", "0x55 / 0xAA padding — discarded"),
-            ("sample rate", "20 MS/s — measured: 115 200-baud UART bit = 173.6 samples (matches manual: stream 20 MHz @ 16 ch)"),
+            ("sample rate", "1 MS/s – 1 GS/s (rate index in 0x11); default 20 MS/s, first measured as 173.6 samples per UART bit"),
             ("transport", "16 KB bulk IN transfers; host must keep ~32 queued or the device aborts the capture")]
     for i, (k, v) in enumerate(rows):
         yy = y3 + i * 30
@@ -273,7 +273,7 @@ def capture_sequence():
 
 # ---------------------------------------------------------------------------
 def wiring():
-    s = SVG(1000, 430, "Test setup — Wemos D1 mini (ESP8266) → DL16 Plus")
+    s = SVG(1000, 460, "Test setup — Wemos D1 mini (ESP8266) → DL16 Plus, plus a PWM loop-back")
     # analyzer header
     ax, ay = 80, 90
     s.rect(ax - 30, ay - 30, 470, 200, fill="#1f242c", stroke="#11151a", rx=16)
@@ -314,6 +314,9 @@ def wiring():
         mx = (x1 + x2) / 2
         s.path(f"M{x1},{y1} C{x1},{y1 - 70} {mx},{y2} {x2},{y2}", color=col, sw=3)
         return mx
+    # PWM0 → pin 2 jumper, routed between the two header rows
+    (px, py), (qx, qy) = pin["PWM0"], pin["2"]
+    s.path(f"M{px},{py} L{px},{py + 21} L{qx},{py + 21} L{qx},{qy}", color=PURPLE, sw=3)
     wire(pin["1"], d1["TX"], ORANGE, "")
     wire(pin["0"], d1["RX"], RED, "")
     gx, gy = ax + 12 + 42, ay + 92          # bottom-row G pin, routed under the analyzer
@@ -324,7 +327,8 @@ def wiring():
     lx, ly = 60, 345
     for i, (col, t) in enumerate([(ORANGE, "D1 TX (GPIO1)  →  pin 1  =  CH02   —  'hello world\\r\\n' @115200 8N1 every 500 ms"),
                                   (RED, "D1 RX (GPIO3)  →  pin 0  =  CH01   —  idle high (USB-serial chip TX)"),
-                                  ("#222", "GND  →  G")]):
+                                  ("#222", "GND  →  G"),
+                                  (PURPLE, "jumper PWM0  →  pin 2  =  CH03   —  the analyzer's own PWM output as a test signal")]):
         s.add(f'<rect x="{lx}" y="{ly + i * 26 - 10}" width="26" height="5" rx="2" fill="{col}"/>')
         s.text(lx + 38, ly + i * 26 - 3, t, size=12.5, mono=True)
     s.save("wiring.svg")

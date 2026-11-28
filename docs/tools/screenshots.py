@@ -47,6 +47,12 @@ SHOTS = [
     ("webapp_recordings.png", "", "document.querySelector('#btnRecordings').click();", 1.0),
     ("webapp_trigger.png", "act", "await fetch('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'},"
                                   " body: JSON.stringify({trigger: {'1': 'F'}})}); await __sleep(800);", 1.0),
+    ("webapp_pwm.png", "", "const J = {'Content-Type': 'application/json'};"
+                           "await fetch('/api/settings', {method: 'POST', headers: J, body: JSON.stringify({trigger: {}})});"
+                           "await fetch('/api/pwm', {method: 'POST', headers: J, body: JSON.stringify({channel: 0, freq: 1000, duty: 25})});"
+                           "await __sleep(1200); await fetch('/api/capture', {method: 'POST'}); await __sleep(3000);"
+                           "setView(0, 100000); await __sleep(700); __mouse('mousemove', 760, 131); await __sleep(700);"
+                           "__mouse('mousemove', 761, 131);", 1.0),
     ("webapp_search.png", "act", "const s=document.querySelector('#search'); s.value='world';"
                                  "s.dispatchEvent(new Event('input'));", 1.0),
 ]

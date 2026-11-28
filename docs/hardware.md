@@ -86,6 +86,7 @@ A known signal was needed to work out the sample format. A Wemos D1 mini sends
 | TX (GPIO1) | `1` | **CH02** — the decoded signal |
 | RX (GPIO3) | `0` | CH01 — idles high (driven by the CH340's TX) |
 | G | `G` | — |
+| *(jumper)* analyzer `PWM0` | `2` | **CH03** — PWM loop-back test signal |
 
 > **Connect the ground.** Without a common ground the analyzer still captures, but the
 > line turns into noise: on CH02 ~5 000 edges per capture with 1-sample (50 ns) glitches

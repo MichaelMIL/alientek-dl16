@@ -33,6 +33,8 @@ logic analyzer, plus a browser-based analyzer app built on it.
 | Decoded UART in the web app | The same capture in PulseView |
 |:---:|:---:|
 | ![UART zoom](docs/images/webapp_uart_zoom.png) | ![PulseView](docs/images/pulseview_sr.png) |
+| **Hardware trigger on CH02's falling edge** | **The analyzer's own PWM output, measured** |
+| ![Trigger](docs/images/webapp_trigger.png) | ![PWM](docs/images/webapp_pwm.png) |
 
 ## Quick start
 

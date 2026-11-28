@@ -108,7 +108,10 @@ settings removes them.
 
 The settings dialog has controls for the analyzer's two PWM outputs (header pins PWM0 /
 PWM1, 3.3 V): frequency 1 Hz – 20 MHz, duty 0–100 %, start / stop. Wire a PWM pin to a
-channel input to use it as a test signal.
+channel input to use it as a test signal — below, PWM0 at 1 kHz / 25 % looped back to CH03 and
+measured by hovering:
+
+![PWM0 looped back to CH03](images/webapp_pwm.png)
 
 ## Decoders
 

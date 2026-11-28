@@ -26,7 +26,7 @@ google-chrome --headless=new --no-pdf-header-footer \
 | Image | Shows |
 |-------|-------|
 | [device_top.png](images/device_top.png), [device_usb_side.png](images/device_usb_side.png), [device_header.png](images/device_header.png) | the analyzer (vendor product photos) |
-| [wiring.svg](images/wiring.svg) | D1 mini → analyzer wiring |
+| [wiring.svg](images/wiring.svg) | D1 mini → analyzer wiring, PWM0 → pin 2 loop-back |
 | [architecture.svg](images/architecture.svg) | software components |
 | [capture_sequence.svg](images/capture_sequence.svg) | boot + capture message sequence |
 | [command_layout.svg](images/command_layout.svg) | 2048-byte command structure |
@@ -34,7 +34,7 @@ google-chrome --headless=new --no-pdf-header-footer \
 | [reader_comparison.svg](images/reader_comparison.svg) | why async USB reads are needed |
 | [uart_hello.svg](images/uart_hello.svg) | a real capture decoded bit by bit |
 | [pulseview_sr.png](images/pulseview_sr.png) | an exported capture in PulseView |
-| `webapp_*.png` | web app screenshots |
+| `webapp_*.png` | web app screenshots — incl. [webapp_trigger.png](images/webapp_trigger.png) (hardware trigger) and [webapp_pwm.png](images/webapp_pwm.png) (PWM measured on CH03) |
 
 ### Regenerating images
 
@@ -44,10 +44,11 @@ source myenv/bin/activate
 # diagrams (the UART figure is drawn from data/raw/capture_hello.bin / data/recordings/)
 python3 docs/tools/make_diagrams.py
 
-# web-app screenshots: start a server with captures in memory, then
-python3 -m webapp --port 8090 --no-connect &
-python3 docs/tools/screenshots.py --url http://127.0.0.1:8090 --recording 20261126-233904
-# (with the analyzer attached, drop --no-connect so the status shows "ready")
+# web-app screenshots: start the web viewer with the analyzer attached (status "ready"), then
+python3 -m webapp --port 8090 &
+python3 docs/tools/screenshots.py --url http://127.0.0.1:8090 --recording 20261128-175432
+# webapp_pwm.png starts PWM0 and takes a live capture: needs the PWM0 → pin 2 jumper.
+# Without hardware: add --no-connect to the server and skip that shot.
 
 # a window screenshot (e.g. PulseView)
 xwininfo -root -tree | grep -i pulseview          # find the window id
