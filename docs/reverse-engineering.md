@@ -478,7 +478,7 @@ first scripts' `set_configuration()` / `clear_halt()` calls, which ATK never mak
 | Item | Lead |
 |------|------|
 | Stage and serial triggers (`0x13`, `0x14`) | DL32 only (vendor source and manual §5.12). `0x14` was decoded and tested live 2026-11-29: it never fires on the DL16 Plus (protocol.md §3.3.1) |
-| RLE (roll mode: DL32 only, manual §5.3.4) | flags in `0x11` byte 0 and the `collectType` bytes of `0x12`; the stream format with RLE is unknown |
+| RLE | solved 2026-11-29, see protocol.md §7.4 (roll mode: DL32 only, manual §5.3.4) |
 
 ## 17. Timeline
 

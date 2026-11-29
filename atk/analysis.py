@@ -46,6 +46,37 @@ def packed_edges(p: np.ndarray) -> tuple[int, np.ndarray]:
     return l0, e.astype(np.int32)
 
 
+def rle_edges(counts: np.ndarray, values: np.ndarray, nsamples: int,
+              chunk: int = 2_000_000) -> tuple[int, np.ndarray]:
+    """Like packed_edges() for an RLE channel (driver.split_rle), without expanding the runs.
+    Channels of one capture have different amounts of surplus data at the start and are
+    aligned at the end: the last `nsamples` samples are used."""
+    total = int(counts.sum(dtype=np.int64)) * 8
+    skip = total - nsamples
+    if len(counts) == 0 or skip < 0:
+        return 0, np.zeros(0, np.int32)
+    parts, pos, last, before, first = [], -skip, None, 0, int(values[0] & 1)
+    for o in range(0, len(counts), chunk):
+        c, b = counts[o:o + chunk].astype(np.int64), values[o:o + chunk]
+        mixed = (b != 0) & (b != 0xFF)                # bytes with edges inside: one entry per byte
+        v = np.repeat(b, np.where(mixed, c, 1))
+        n = np.repeat(np.where(mixed, 1, c), np.where(mixed, c, 1))
+        end = pos + np.cumsum(n) * 8
+        start = end - n * 8
+        pos = int(end[-1])
+        prev = np.empty_like(v)
+        prev[1:] = v[:-1] >> 7
+        prev[0] = v[0] & 1 if last is None else last
+        last = v[-1] >> 7
+        x = (v ^ (v >> 1)) & 0x7F
+        idx = np.nonzero(x)[0]
+        r, k = np.nonzero(np.unpackbits(x[idx][:, None], axis=1, bitorder="little")[:, :7])
+        e = np.sort(np.concatenate([start[(v & 1) != prev], start[idx[r]] + k + 1]))
+        before += int(np.count_nonzero(e <= 0))       # edges in the dropped part set the first level
+        parts.append(e[e > 0].astype(np.int32))
+    return first ^ (before & 1), np.concatenate(parts)
+
+
 class Signal:
     __slots__ = ("l0", "e", "n")
 
@@ -158,6 +189,14 @@ def signals_from_packed(packed: list[np.ndarray]) -> list[Signal]:
         l0, e = packed_edges(p)
         out.append(Signal(l0, e, len(p) * 8))
     return out
+
+
+def signals_from_capture(cap) -> list[Signal]:
+    """16 Signals of a driver.Capture; RLE captures are not expanded."""
+    if not cap.rle:
+        return signals_from_packed(cap.packed)
+    n = cap.nsamples
+    return [Signal(*rle_edges(c, v, n), n) for c, v in cap.runs]
 
 
 # ---------------------------------------------------------------------------

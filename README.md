@@ -99,7 +99,7 @@ Details: [docs/protocol.md](docs/protocol.md).
 
 ## Limitations
 
-* Stage/serial (protocol) triggers and roll mode are DL32-only features; RLE is not decoded yet.
+* Stage/serial (protocol) triggers and roll mode are DL32-only features. RLE works in the Python library, not yet in the web app / MCP.
 * Continuous capture has gaps between captures (~150–200 ms at the default settings).
 
 ## Project layout

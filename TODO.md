@@ -16,8 +16,12 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
   0x13 was not tested, it sits behind the same gate.
 - [ ] **Software serial trigger** (replacement idea) — hardware-trigger on the start-bit edge,
   decode, keep only captures containing the wanted bytes. Can miss data between captures.
-- [ ] **RLE capture** — the flag bit is known (`0x40` in the `0x11` flags byte), the
-  compressed stream format is not. Would allow much longer captures of slow signals.
+- [x] **RLE capture** — decoded, in the library (`capture(rle=True)`), verified on hardware
+  (docs/protocol.md §7.4). Remaining:
+  - [ ] web app: RLE switch, allow depth > 218 M, use `signals_from_capture()`
+  - [ ] MCP: `rle` in `configure_acquisition`, "truncated" in the summary
+  - [ ] verify channel alignment when the device memory fills up (jumper one signal to two channels)
+  - [ ] presentation slide + PDF
 - [x] ~~**Roll mode**~~ — DL32 only (manual §5.3.4); not tested on the DL16 Plus.
 
 ## Integration (after each protocol item)

@@ -309,3 +309,14 @@ analyzer ready — Ctrl+C to stop
 | `docs/tools/make_diagrams.py` | regenerate the SVG diagrams in `docs/images/` |
 | `docs/tools/screenshots.py` | regenerate the web-app screenshots (headless Chrome) |
 | `docs/tools/xwd2png.py` | convert an `xwd` window dump to PNG |
+
+## Long captures with RLE
+
+```python
+cap = atk.capture(depth=400_000_000, rle=True)     # 20 s at 20 MS/s
+sigs = analysis.signals_from_capture(cap)          # edge lists, without expanding the data
+cap.nsamples, cap.truncated                        # truncated: device memory filled up
+```
+
+The device compresses in hardware, so quiet signals allow far more than the usual ≈218 M samples
+(library limit 2³¹ − 8). Avoid `cap.packed` / `cap.bits()` here, they expand everything in memory.

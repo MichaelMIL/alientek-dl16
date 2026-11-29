@@ -70,8 +70,11 @@ def frame_type(raw_frame: bytes) -> int:
     return raw_frame[0] | raw_frame[1] << 8
 
 
-def split_channels(raw: bytes, depth: int = DEPTH) -> list[np.ndarray]:
-    """Return 16 packed-bit arrays (uint8, LSB-first), depth/8 bytes each."""
+MAX_RLE_DEPTH = (1 << 31) - 8          # edge lists use int32 sample indices
+
+
+def channel_payloads(raw: bytes) -> list[list[np.ndarray]]:
+    """Payload pieces of the data frames, per channel."""
     w = frames_words(raw)
     typ = w[:, 0].astype(np.uint16) | (w[:, 1].astype(np.uint16) << 8)
     ln = w[:, 2].astype(np.uint16) | (w[:, 3].astype(np.uint16) << 8)
@@ -81,6 +84,24 @@ def split_channels(raw: bytes, depth: int = DEPTH) -> list[np.ndarray]:
         c = int(ch[i])
         if c < NCH:
             parts[c].append(w[i, 6:6 + int(ln[i]) - 2])   # drop `00 0b` trailer
+    return parts
+
+
+def split_rle(raw: bytes) -> list[tuple[np.ndarray, np.ndarray]]:
+    """RLE capture → per channel (counts, values): `value` (8 samples, LSB first) repeated
+    `count` times. Stream = [count u8][value u8] pairs; count 0 is padding."""
+    out = []
+    for p in channel_payloads(raw):
+        a = np.concatenate(p) if p else np.zeros(0, np.uint8)
+        a = a[:len(a) // 2 * 2].reshape(-1, 2)
+        a = a[a[:, 0] > 0]
+        out.append((a[:, 0].copy(), a[:, 1].copy()))
+    return out
+
+
+def split_channels(raw: bytes, depth: int = DEPTH) -> list[np.ndarray]:
+    """Return 16 packed-bit arrays (uint8, LSB-first), depth/8 bytes each."""
+    parts = channel_payloads(raw)
     out = []
     nbytes = -(-depth // 8)
     for p in parts:
@@ -97,16 +118,43 @@ class Capture:
     rate: int = SAMPLE_RATE
     depth: int = DEPTH                  # samples per channel requested
     channels: tuple = tuple(range(NCH))  # enabled (recorded) channels, 0-based
+    rle: bool = False                   # raw holds an RLE stream (see split_rle)
     _ch: list | None = field(default=None, repr=False)
+    _runs: list | None = field(default=None, repr=False)
+
+    @property
+    def runs(self) -> list[tuple[np.ndarray, np.ndarray]]:
+        """RLE captures only: per channel (counts, values), not expanded."""
+        if not self.rle:
+            raise ATKError("not an RLE capture")
+        if self._runs is None:
+            self._runs = split_rle(self.raw)
+        return self._runs
+
+    @property
+    def truncated(self) -> bool:
+        """RLE capture that ended early because the device memory filled up. The alignment
+        between channels is not verified in that case (lengths differ by ~1-2 M samples)."""
+        return self.rle and self.nsamples < self.depth
 
     @property
     def packed(self) -> list[np.ndarray]:
+        """16 packed-bit arrays. For RLE captures this expands everything in memory
+        (depth/8 bytes per channel) — use analysis.signals_from_capture() instead."""
         if self._ch is None:
-            self._ch = split_channels(self.raw, self.depth)
+            if self.rle:
+                n = self.nsamples // 8
+                # channels are aligned at the end (different surplus at the start)
+                self._ch = [np.repeat(v, c)[-n:] if len(c) else np.zeros(n, np.uint8) for c, v in self.runs]
+            else:
+                self._ch = split_channels(self.raw, self.depth)
         return self._ch
 
     @property
     def nsamples(self) -> int:
+        if self.rle:   # may be less than depth: the device stops when its memory is full
+            have = [int(c.sum(dtype=np.int64)) * 8 for c, _ in self.runs if len(c)]
+            return min(have + [self.depth])
         return min(len(p) for p in self.packed) * 8
 
     def bits(self, ch: int) -> np.ndarray:
@@ -316,7 +364,8 @@ class ATK:
                 depth: int | None = None, sample_rate: int | None = None,
                 threshold_v: float | None = None, trigger: dict[int, str] | None = None,
                 trigger_position: float = 0.01, trigger_timeout: float = 30.0,
-                buffer: bool | None = None, channels=None) -> Capture:
+                buffer: bool | None = None, channels=None,
+                rle: bool = False) -> Capture:
         """One full capture (`depth` samples/channel at SAMPLE_RATE), then return to idle.
         depth: samples per channel (default self.depth = 10 M); rounded up to a multiple of 8.
         sample_rate: Hz, one of atk.protocol.SAMPLE_RATES (1 MHz … 1 GHz; default 20 MHz;
@@ -333,6 +382,8 @@ class ATK:
         buffer: device buffer mode (flag 0x80). Default: on when a trigger with a pre-trigger
                part is set — without it the device starts recording at the trigger instead.
                Pre-trigger alignment is ±1 frame (16 256 samples).
+        rle: hardware run-length encoding (implies buffer mode): `depth` may exceed the device
+               memory, the capture ends early (Capture.nsamples < depth) if it fills up.
         rearm: "fast" = STOP only (≈0.65 s/capture), "full" = ATK's second-session
                sequence (≈3.5 s/capture, closest to the vendor app)."""
         # the device pads the last byte of each channel with 0x55/0xAA bits, so keep the
@@ -340,7 +391,9 @@ class ATK:
         depth = -(-int(depth or self.depth) // 8) * 8
         rate = int(sample_rate or self.sample_rate)
         thr = self.threshold_v if threshold_v is None else threshold_v
-        if rate > P.STREAM_MAX_RATE and depth * NCH > 3_500_000_000:
+        if rle and depth > MAX_RLE_DEPTH:
+            raise ATKError(f"RLE depth is limited to {MAX_RLE_DEPTH:,} samples")
+        if not rle and rate > P.STREAM_MAX_RATE and depth * NCH > 3_500_000_000:
             raise ATKError("depth exceeds the device buffer (≈218 M samples/channel above 20 MHz)")
         enabled = tuple(sorted(set(range(NCH)) if channels is None else {int(c) for c in channels}))
         if not enabled or not all(0 <= c < NCH for c in enabled):
@@ -362,12 +415,13 @@ class ATK:
         if not 0 <= trigger_position <= 1:
             raise ATKError("trigger_position must be between 0 and 1")
         if buffer is None:
-            buffer = bool(trigger) and trigger_position > 0
+            buffer = rle or (bool(trigger) and trigger_position > 0)
         default = (depth == DEPTH and rate == SAMPLE_RATE and thr == P.DEFAULT_THRESHOLD_V
-                   and trigger_position == 0.01 and not buffer)
+                   and trigger_position == 0.01 and not buffer and not rle)
         self._write(P.CMD_SAMPLE_RATE if default else
                     P.capture_params_command(depth, trigger_fraction=trigger_position,
-                                             sample_rate=rate, threshold_v=thr, buffer=buffer),
+                                             sample_rate=rate, threshold_v=thr, buffer=buffer,
+                                             rle=rle),
                     "SAMPLE_RATE")
 
         chunks: list[bytes] = []
@@ -379,13 +433,16 @@ class ATK:
                 n = t.getActualLength()
                 if n:
                     buf = bytes(t.getBuffer()[:n])
-                    chunks.append(buf)
+                    keep = False
                     for o in range(0, n - FRAME + 1, FRAME):
                         ty = buf[o] | buf[o + 1] << 8
+                        keep = keep or ty not in (0x050A, 0x060A)   # progress / idle frames
                         if ty == 0x010A:
                             st["data"] += 1
                         elif ty == 0x060A and st["data"]:
                             st["done"] = True
+                    if keep:
+                        chunks.append(buf)
             elif s != usb1.TRANSFER_CANCELLED:
                 st["err"] += 1
             if st["resubmit"] and not st["done"] and s in (usb1.TRANSFER_COMPLETED,
@@ -432,7 +489,9 @@ class ATK:
             self._second_session()
         self.state = "idle"
 
-        if st["data"] < expected:
+        if rle and st["done"]:
+            return Capture(raw=raw, t_start=t0, rate=rate, depth=depth, channels=enabled, rle=True)
+        if rle or st["data"] < expected:
             raise ATKError(f"incomplete capture: {st['data']}/{expected} data frames")
         return Capture(raw=raw, t_start=t0, rate=rate, depth=depth, channels=enabled)
 

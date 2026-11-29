@@ -148,10 +148,10 @@ STREAM_MAX_RATE = 20_000_000      # above this the device buffers in its 3.5 Gbi
 
 def capture_params_command(depth: int = DEFAULT_DEPTH, trigger_fraction: float = 0.01,
                            sample_rate: int = DEFAULT_RATE, threshold_v: float = DEFAULT_THRESHOLD_V,
-                           buffer: bool = False) -> bytes:
+                           buffer: bool = False, rle: bool = False) -> bytes:
     """Command 0x11 (USBControl::ParameterSetting), as built by SessionController::start():
 
-        byte 0   flags: 0x80 = buffer mode ("isBuffer"), 0x40 = RLE (not supported here)
+        byte 0   flags: 0x80 = buffer mode ("isBuffer"), 0x40 = RLE (buffer mode only)
         byte 1   input threshold, sign-magnitude in 0.1 V units (0x10 = +1.6 V)
         byte 2   sample-rate index (see SAMPLE_RATES)
         5 bytes  depth = samples per channel, little-endian
@@ -163,7 +163,9 @@ def capture_params_command(depth: int = DEFAULT_DEPTH, trigger_fraction: float =
         raise ValueError("threshold must be within ±5 V")
     if not 8 <= depth < 1 << 40:
         raise ValueError("depth out of range")
-    flags = 0x80 if buffer else 0x00
+    if rle and not buffer:
+        raise ValueError("RLE needs buffer mode")
+    flags = (0x80 if buffer else 0x00) | (0x40 if rle else 0x00)
     t = int(abs(threshold_v) * 10 + 0.5)
     thr = (0x80 if threshold_v < 0 else 0) | t
     trig = int(depth * trigger_fraction)

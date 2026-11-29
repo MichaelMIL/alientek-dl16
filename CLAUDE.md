@@ -73,7 +73,8 @@ Keep these docs updated when the protocol understanding or the tools change.
 - [x] Command checksum solved (vendor `gCRC32`, see docs/protocol.md §3.2); `0x11` decoded (rate/depth/threshold)
 - [x] Simple trigger (0x12), channel selection, 1 GHz, PWM (0x17), no vendor app needed
 - [x] Serial (0x14) / stage (0x13) triggers, roll mode: DL32-only, not available on the DL16 Plus (docs/protocol.md §3.3.1)
-- [ ] RLE — see `TODO.md`
+- [x] RLE decoded, `capture(rle=True)` (docs/protocol.md §7.4)
+- [ ] RLE in web app + MCP — see `TODO.md`
 
 ## Notes
 - `usbmon` must be unloaded before running scripts (it steals IN packets): `sudo rmmod usbmon`

@@ -261,6 +261,28 @@ def split_channels(raw: bytes):
     return [np.unpackbits(p, bitorder="little") for p in packed]   # 10 M samples each
 ```
 
+### 7.4 RLE captures (flags `0x80 | 0x40` in `0x11`)
+
+Verified on the DL16 Plus, 2026-11-29. Same frames, but each channel's payload is a sequence of
+
+```
+[count u8][value u8]     value = 8 samples (LSB first), repeated count (1 … 255) times
+                         count 0 = padding
+```
+
+* Data frames: as many as needed (80 instead of 9 856 for 10 M quiet samples). `0x050a` progress
+  frames are streamed during the acquisition and can be dropped.
+* Free-running: every channel holds depth/8 + 1 bytes. With a pre-trigger, channels carry
+  different amounts of surplus data (tens of thousands of samples or more) **at the start**:
+  align them at the **end** and keep the last `depth` samples. The trigger is then 1–7 samples
+  before its nominal position (normal buffer mode: up to ±1 frame).
+* `depth` may exceed the normal ≈218 M samples: 400 M at 20 MS/s and 1 G at 100 MS/s came back
+  complete, with every edge of a 1 kHz PWM signal exact.
+* Memory full: the device stops early at ≈500 MB of compressed data (one channel with 20 MHz
+  at 500 MS/s: 4.02 s). Channel lengths then differ by up to 2 M samples; how those channels
+  align with each other is **not verified**.
+* Worst case is 2 bytes per 8 samples, i.e. fast signals take twice the space.
+
 ## 8. Unknowns
 
 | Item | Status |
@@ -270,5 +292,5 @@ def split_channels(raw: bytes):
 | Simple trigger, channel selection, PWM | **solved** (§3.3–3.5) |
 | Power-up init | **not needed** (§2) |
 | Stage / serial triggers (`0x13`, `0x14`) | DL32 only; `0x14` decoded, never fires on the DL16 Plus (§3.3.1) |
-| RLE | not decoded (supported by the DL16 per the manual) |
+| RLE | **solved** (§7.4); channel alignment after memory-full not verified |
 | Roll mode | DL32 only (manual §5.3.4) |
