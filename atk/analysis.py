@@ -268,6 +268,22 @@ def decode_uart(sig: Signal, rate: float, baud: int = 115200, data_bits: int = 8
     return out
 
 
+def find_uart(sig: Signal, rate: float, data: bytes, baud: int = 115200) -> list[int]:
+    """Start samples of every occurrence of `data` in the 8N1 bytes of a channel (software
+    serial trigger). Frames with errors break a match."""
+    ann = decode_uart(sig, rate, baud)
+    if not data or len(ann) < len(data):
+        return []
+    sep = [a["kind"] == "err" for a in ann]
+    vals = bytes(a["val"] for a in ann)
+    out, i = [], vals.find(data)
+    while i >= 0:
+        if not any(sep[i:i + len(data)]):
+            out.append(ann[i]["s"])
+        i = vals.find(data, i + 1)
+    return out
+
+
 def decode_spi(clk: Signal, mosi: Signal | None, miso: Signal | None, cs: Signal | None,
                cpol: int = 0, cpha: int = 0, bits: int = 8, msb_first: bool = True,
                cs_active_low: bool = True, fmt: str = "hex", row: str = "SPI") -> list[dict]:

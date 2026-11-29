@@ -16,7 +16,7 @@ Protocol summary: see CLAUDE.md / boot_sequence.md. Command payloads come from a
 """
 from __future__ import annotations
 
-import os, signal, subprocess, time
+import os, signal, subprocess, threading, time
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -70,7 +70,7 @@ def frame_type(raw_frame: bytes) -> int:
     return raw_frame[0] | raw_frame[1] << 8
 
 
-MAX_RLE_DEPTH = (1 << 31) - 8          # edge lists use int32 sample indices
+MAX_RLE_DEPTH = 2_000_000_000          # edge lists use int32 sample indices
 
 
 def channel_payloads(raw: bytes) -> list[list[np.ndarray]]:
@@ -186,6 +186,7 @@ class ATK:
         self.verbose = verbose
         self.ctx: usb1.USBContext | None = None
         self.h: usb1.USBDeviceHandle | None = None
+        self.cancel = threading.Event()   # set from another thread to abort a running capture
         self.state = "closed"          # closed → open → idle (START accepted) → (capturing)
         self.identity: dict | None = None
 
@@ -466,7 +467,7 @@ class ATK:
         self._write(P.simple_trigger_command(trigger, enabled=set(enabled)) if (trigger or not all_on)
                     else P.CMD_TRIGGER_CFG, "TRIGGER_CFG")
         end = time.monotonic() + timeout
-        while not st["done"] and time.monotonic() < end:
+        while not st["done"] and time.monotonic() < end and not self.cancel.is_set():
             self.ctx.handleEventsTimeout(tv=0.02)
         st["resubmit"] = False
         for t in xfers:
@@ -489,6 +490,10 @@ class ATK:
             self._second_session()
         self.state = "idle"
 
+        cancelled = self.cancel.is_set()
+        self.cancel.clear()
+        if cancelled and not st["done"]:
+            raise ATKError("capture cancelled")
         if rle and st["done"]:
             return Capture(raw=raw, t_start=t0, rate=rate, depth=depth, channels=enabled, rle=True)
         if rle or st["data"] < expected:

@@ -1,7 +1,7 @@
 # `webapp/` — web viewer
 
 Browser-based logic analyzer built on the [`atk`](../atk) library: single and continuous
-capture at 1 MS/s – 1 GS/s, per-channel hardware trigger, channel selection, PWM outputs,
+capture at 1 MS/s – 1 GS/s, per-channel hardware trigger, UART match trigger, RLE long captures, channel selection, PWM outputs,
 UART/SPI/I²C decoders, live serial console, measurements, recording and export.
 
 | Path | Purpose |

@@ -16,6 +16,8 @@ logic analyzer, plus a browser-based analyzer app built on it.
 * **Capture** at **1 MS/s – 1 GS/s** (500 MS/s on all 16 channels, 1 GS/s on 8) with no frame
   loss — straight from Python over libusb. Sample rate, capture length (up to ≈218 M samples
   per channel), input threshold and recorded channels are configurable.
+* **RLE captures** — hardware compression for long captures of quiet signals (20 s × 16 channels at
+  20 MS/s verified lossless; up to 2 G samples per channel).
 * **Hardware trigger** — rising / falling / any edge / high / low per channel, with pre-trigger.
 * **PWM outputs** — PWM0 / PWM1, 1 Hz – 20 MHz, 5 ns resolution (verified up to 20 MHz).
 * **Continuous capture** — back-to-back captures (at the default 20 MS/s × 500 ms: every
@@ -35,6 +37,7 @@ logic analyzer, plus a browser-based analyzer app built on it.
 | ![UART zoom](docs/images/webapp_uart_zoom.png) | ![PulseView](docs/images/pulseview_sr.png) |
 | **Hardware trigger on CH02's falling edge** | **The analyzer's own PWM output, measured** |
 | ![Trigger](docs/images/webapp_trigger.png) | ![PWM](docs/images/webapp_pwm.png) |
+| ![Settings with RLE and UART match](docs/images/webapp_settings.png) | ![20 s RLE capture](docs/images/webapp_rle.png) |
 
 ## Quick start
 
@@ -99,7 +102,8 @@ Details: [docs/protocol.md](docs/protocol.md).
 
 ## Limitations
 
-* Stage/serial (protocol) triggers and roll mode are DL32-only features. RLE works in the Python library, not yet in the web app / MCP.
+* Stage/serial (protocol) triggers and roll mode are DL32-only features. A software serial trigger
+  (UART) replaces the former but can miss data between captures.
 * Continuous capture has gaps between captures (~150–200 ms at the default settings).
 
 ## Project layout

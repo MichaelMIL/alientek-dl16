@@ -89,13 +89,14 @@ start of the capture**. `capture_id` defaults to the newest capture.
 |------|--------------|
 | `analyzer_status()` | state, firmware, acquisition, recorded channels, hardware trigger, PWM outputs, run statistics, captures in memory, web-UI address |
 | `connect_analyzer()` | (re)connect and boot |
-| `configure_acquisition(sample_rate_mhz, duration_ms, threshold_v, channels)` | sample rate 1 MHz – 1 GHz, capture length, input threshold, recorded channels (1 GHz ≤ 8) |
+| `configure_acquisition(sample_rate_mhz, duration_ms, threshold_v, channels, rle)` | sample rate 1 MHz – 1 GHz, capture length, input threshold, recorded channels (1 GHz ≤ 8), RLE compression (up to 2000 M samples of quiet signals) |
 | `set_trigger(conditions, position_percent=10, wait_s=10)` / `clear_trigger()` | hardware trigger, e.g. `{"2": "F"}` = CH02 falling (R, F, C, 1, 0; all must hold) |
 | `pwm_start(output, freq_hz, duty_percent)` / `pwm_stop(output)` | drive PWM0 / PWM1 (1 Hz – 20 MHz) |
 | `capture(channels=None)` | one capture of all 16 channels + an activity summary |
 | `start_continuous(keep, trigger_channels, stop_after, stop_on_activity)` | back-to-back captures with optional software trigger |
 | `stop_continuous()` | stop a continuous run |
 | `wait_for_activity(channels=None, timeout_s=30, mode="auto", pre_trigger_percent=10)` | catch an event you are about to cause: for one channel the analyzer's **hardware trigger** (any edge, exact position); for several channels continuous captures until one has edges |
+| `wait_for_uart(channel, text or hex_bytes, baud=115200, timeout_s=30)` | software serial trigger: capture until the UART contains the bytes, report where; hardware start-bit trigger with 10 % pre-trigger. Can miss data between captures |
 | `pwm_loopback_test(output=0, channel=3, freq_hz=1000, duty_percent=25)` | self-test with a PWM → channel jumper: drive PWM, capture, measure frequency/duty, PASS/FAIL, restore settings |
 
 ### Analysis
@@ -269,6 +270,22 @@ CH02, capture id 8, 0 → 500 ms: level at start HIGH, 78 edges (showing first 4
 ```
 Error executing tool capture: analyzer error: analyzer 1a86:ffcc not found (plugged in? udev rule?)
 ```
+
+---
+
+## RLE and software serial trigger (live, 2026-11-29)
+
+```
+configure_acquisition(duration_ms=20000)            error: exceeds the device buffer — rle=True allows more …
+configure_acquisition(duration_ms=20000, rle=True)  400,000,000 samples per channel = 20.000 s … RLE on
+capture()                                           CH02: 3120 edges · CH03: 40000 edges, 1 kHz, duty 25.0 %   [20.4 s]
+wait_for_uart(channel=2, text="world")              Matched b'world' on CH02 at 50.958 ms of the capture        [1.4 s]
+wait_for_uart(channel=2, hex_bytes="68 65 6c 6c")   Matched b'hell' on CH02 at 50.531 ms of the capture         [1.5 s]
+wait_for_uart(channel=2, text="nothere", timeout_s=4)  not seen on CH02 at 115200 baud within 4 s.
+```
+
+`capture` cancels a capture that does not arrive in time (`POST /api/cancel`), so it no longer
+blocks the analyzer.
 
 ---
 

@@ -21,11 +21,13 @@ DEFAULT_NAMES = [f"CH{c + 1:02d}" for c in range(NCH)]
 
 
 class Cap:
-    __slots__ = ("id", "t", "signals", "seq", "gap_ms", "session", "rate", "enabled")
+    __slots__ = ("id", "t", "signals", "seq", "gap_ms", "session", "rate", "enabled", "truncated")
 
-    def __init__(self, id, t, signals, seq, gap_ms=None, session=None, rate=RATE, enabled=None):
+    def __init__(self, id, t, signals, seq, gap_ms=None, session=None, rate=RATE, enabled=None,
+                 truncated=False):
         self.id, self.t, self.signals, self.seq = id, t, signals, seq
         self.gap_ms, self.session, self.rate = gap_ms, session, int(rate)
+        self.truncated = bool(truncated)          # RLE capture cut short by a full device memory
         self.enabled = list(range(len(signals))) if enabled is None else [int(c) for c in enabled]
 
     def meta(self) -> dict:
@@ -34,7 +36,8 @@ class Cap:
                 "edges": [s.nedges for s in self.signals],
                 "l0": [s.l0 for s in self.signals],
                 "high": [round(s.high_fraction(), 4) if s.nedges else s.l0 for s in self.signals],
-                "session": self.session, "enabled": self.enabled}
+                "session": self.session, "enabled": self.enabled,
+                "truncated": self.truncated}
 
 
 def save_capture(dirpath: str, cap: Cap):
@@ -43,7 +46,8 @@ def save_capture(dirpath: str, cap: Cap):
                         l0=np.array([s.l0 for s in cap.signals], np.uint8),
                         n=np.array([s.n for s in cap.signals], np.int64),
                         t=np.array([cap.t]), rate=np.array([cap.rate], np.int64),
-                        enabled=np.array(cap.enabled, np.int8), **arrs)
+                        enabled=np.array(cap.enabled, np.int8),
+                        truncated=np.array([cap.truncated]), **arrs)
 
 
 def load_capture_file(path: str):
@@ -57,6 +61,11 @@ def load_capture_enabled(path: str) -> list[int] | None:
     """Recorded channels (None = all, for files saved before channel selection existed)."""
     z = np.load(path)
     return [int(c) for c in z["enabled"]] if "enabled" in z.files else None
+
+
+def load_capture_truncated(path: str) -> bool:
+    z = np.load(path)
+    return bool(z["truncated"][0]) if "truncated" in z.files else False
 
 
 def load_capture_rate(path: str) -> int:

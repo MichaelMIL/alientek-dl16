@@ -14,19 +14,9 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
   DL16 Plus**: the vendor app and manual (§5.12) restrict advanced triggers to the DL32 series.
   0x14 is decoded and was tested live, it never fires — see docs/protocol.md §3.3.1.
   0x13 was not tested, it sits behind the same gate.
-- [ ] **Software serial trigger** (replacement idea) — hardware-trigger on the start-bit edge,
-  decode, keep only captures containing the wanted bytes. Can miss data between captures.
-- [x] **RLE capture** — decoded, in the library (`capture(rle=True)`), verified on hardware
-  (docs/protocol.md §7.4). Remaining:
-  - [ ] web app: RLE switch, allow depth > 218 M, use `signals_from_capture()`
-  - [ ] MCP: `rle` in `configure_acquisition`, "truncated" in the summary
-  - [ ] verify channel alignment when the device memory fills up (jumper one signal to two channels)
-  - [ ] presentation slide + PDF
+- [x] **Software serial trigger** (UART 8N1) — `analysis.find_uart`, web app *UART match*, MCP
+  `wait_for_uart`. Can miss data between captures.
+- [x] **RLE capture** — library, web app, MCP, docs, presentation (docs/protocol.md §7.4)
+  - [ ] verify channel alignment when the device memory fills up. Blocked on wiring: needs one
+    signal on two channels (second jumper PWM0 → CH04 / pin 3)
 - [x] ~~**Roll mode**~~ — DL32 only (manual §5.3.4); not tested on the DL16 Plus.
-
-## Integration (after each protocol item)
-
-- [ ] Library: command builder in `atk/protocol.py`, option in `atk/driver.py`
-- [ ] Web app: UI controls + `/api/settings` field
-- [ ] MCP server: tool parameters / status text
-- [ ] Docs: `docs/protocol.md`, `docs/reverse-engineering.md`, screenshots, presentation

@@ -170,6 +170,8 @@ function setStatus(st) {
   pill.title = s.message || "";
   const busy = s.state === "connecting" || s.state === "offline";
   $("#btnCapture").disabled = busy || s.continuous;
+  S.single = s.state === "capturing" && !s.continuous;      // a long single capture can be cancelled
+  $("#btnCapture").lastChild.textContent = S.single ? "Cancel" : "Capture";
   $("#btnRun").disabled = busy;
   $("#btnRun").classList.toggle("on", !!s.continuous);
   $("#btnRun span").textContent = s.continuous ? "Stop" : "Run";
@@ -192,6 +194,7 @@ function renderAcq() {
   const tb = $("#acqTrig");
   tb.hidden = !trig.length;
   tb.textContent = "⚡ " + trig.map(([c, v]) => `${UI.names[+c]}${(TRIG.find((t) => t[0] === v) || [])[1] || v}`).join(" & ");
+  $("#acqRle").hidden = !st.rle;
   const ch = st.channels || [];
   $("#acqCh").hidden = !ch.length;
   $("#acqCh").textContent = `${ch.length} ch`;
@@ -212,7 +215,7 @@ $("#btnConnect").onclick = () => post("/api/connect").catch((e) => toast(e.messa
 $("#btnCapture").onclick = () => doCapture();
 $("#btnRun").onclick = () => toggleRun();
 $("#btnRecord").onclick = () => post("/api/record", { on: !S.status.recording, names: UI.names }).catch((e) => toast(e.message, "error"));
-function doCapture() { if (!$("#btnCapture").disabled) post("/api/capture").catch((e) => toast(e.message, "error")); }
+function doCapture() { if (!$("#btnCapture").disabled) post(S.single ? "/api/cancel" : "/api/capture").catch((e) => toast(e.message, "error")); }
 function toggleRun() { if (!$("#btnRun").disabled) post(S.status.continuous ? "/api/stop" : "/api/start").catch((e) => toast(e.message, "error")); }
 
 // ---------------------------------------------------------------------------
@@ -426,7 +429,7 @@ function selectCapture(id, keepView = true) {
   $("#empty").style.display = "none";
   const tot = meta.edges.reduce((a, b) => a + b, 0);
   $("#vbTitle").innerHTML = `#${meta.seq} <span class="muted">· ${fmtWall(meta.t)} · ${fmtSec(meta.dur, 0)} · ${tot} edges` +
-    (meta.gap_ms != null ? ` · gap ${meta.gap_ms.toFixed(0)} ms` : "") + (meta.session ? ` · ${meta.session}` : "") + "</span>";
+    (meta.gap_ms != null ? ` · gap ${meta.gap_ms.toFixed(0)} ms` : "") + (meta.session ? ` · ${meta.session}` : "") + (meta.truncated ? ` · <span style="color:var(--err)" title="RLE: device memory filled up">truncated</span>` : "") + "</span>";
   renderChannels(); markSelected(); loadOverview(); loadAnnotations(); requestDraw();
 }
 function showEmpty() { $("#empty").style.display = ""; $("#vbTitle").textContent = "No capture"; requestDraw(); drawOverview(); }
@@ -1140,6 +1143,8 @@ function syncSettingsForm() {
   $("#setRearm").value = st.rearm || "fast";
   $("#setKeep").value = st.keep || "all";
   $("#setKeepCh").value = (st.keep_channels || []).map((c) => c + 1).join(",");
+  const ku = st.keep_uart || {};
+  $("#setUartCh").value = (ku.ch ?? 1) + 1; $("#setUartBaud").value = ku.baud ?? 115200; $("#setUartData").value = hexToInput(ku.data || "");
   $("#setStopAct").checked = !!st.stop_on_activity;
   $("#setStopAfter").value = st.stop_after || "";
   $("#setMax").value = st.max_captures || 200;
@@ -1160,7 +1165,18 @@ function syncSettingsForm() {
     sel.value = st.sample_rate;
     $("#setDurMs").value = +(st.depth / st.sample_rate * 1000).toPrecision(6);
     $("#setThr").value = st.threshold_v;
+    $("#setRle").checked = !!st.rle;
   }
+}
+// UART match bytes: stored as hex; shown as text when printable, else as 0x…
+function hexToInput(h) {
+  const b = (h.match(/../g) || []).map((x) => parseInt(x, 16));
+  const t = String.fromCharCode(...b);
+  return b.every((x) => x >= 32 && x < 127) && !/^0x/i.test(t) ? t : "0x" + h;
+}
+function inputToHex(v) {
+  if (/^0x/i.test(v)) return v.replace(/0x|[\s,]/gi, "");
+  return [...new TextEncoder().encode(v)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 function pushSettings() {
   const ch = $("#setKeepCh").value.split(/[ ,]+/).map((x) => parseInt(x) - 1).filter((x) => x >= 0 && x < NCH);
@@ -1169,7 +1185,8 @@ function pushSettings() {
   const rec = $("#setRecVisible").checked ? [...Array(NCH).keys()].filter((c) => !UI.hidden[c]) : [];
   post("/api/settings", { sample_rate: rate, depth: Math.round(rate * ms / 1000), threshold_v: +$("#setThr").value,
     trigger_position: (+$("#setTrigPos").value || 0) / 100, trigger_timeout: +$("#setTrigWait").value || 10,
-    channels: rec,
+    channels: rec, rle: $("#setRle").checked,
+    keep_uart: { ch: (+$("#setUartCh").value || 2) - 1, baud: +$("#setUartBaud").value || 115200, data: inputToHex($("#setUartData").value) },
     rearm: $("#setRearm").value, keep: $("#setKeep").value, keep_channels: ch,
     stop_on_activity: $("#setStopAct").checked, stop_after: +$("#setStopAfter").value || 0,
     max_captures: clamp(+$("#setMax").value || 200, 5, 5000) }).catch((e) => toast(e.message, "error"));
@@ -1179,7 +1196,7 @@ for (const ch of [0, 1]) {
   $(`#pwm${ch}Stop`).onclick = () => post("/api/pwm", { channel: ch, stop: true }).catch((e) => toast(e.message, "error"));
 }
 $("#trigClear").onclick = () => post("/api/settings", { trigger: {} });
-for (const id of ["setTrigPos", "setTrigWait", "setRecVisible", "setRate", "setDurMs", "setThr", "setRearm", "setKeep", "setKeepCh", "setStopAct", "setStopAfter", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
+for (const id of ["setRle", "setUartCh", "setUartBaud", "setUartData", "setTrigPos", "setTrigWait", "setRecVisible", "setRate", "setDurMs", "setThr", "setRearm", "setKeep", "setKeepCh", "setStopAct", "setStopAfter", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
 $("#acqInfo").onclick = () => $("#btnSettings").click();
 $("#btnSettings").onclick = () => {
   syncSettingsForm();

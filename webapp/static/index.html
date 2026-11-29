@@ -32,7 +32,7 @@
   </div>
 
   <div class="fixed" id="acqInfo" title="Acquisition settings — click to change">
-    <span id="acqRate">20 MS/s</span><span id="acqDepth">10 M samples</span><span id="acqDur">500 ms</span><span id="acqCh" hidden></span><span id="acqTrig" class="trigbadge" hidden></span>
+    <span id="acqRate">20 MS/s</span><span id="acqDepth">10 M samples</span><span id="acqDur">500 ms</span><span id="acqRle" hidden>RLE</span><span id="acqCh" hidden></span><span id="acqTrig" class="trigbadge" hidden></span>
   </div>
 
   <div class="runstats" id="runStats"></div>
@@ -174,6 +174,7 @@
         <label>Sample rate
           <select id="setRate"></select></label>
         <label>Capture length (ms) <input id="setDurMs" type="number" min="0.01" step="any"></label>
+        <label class="chk"><input type="checkbox" id="setRle"> RLE compression (long captures of quiet signals)</label>
         <label>Input threshold (V) <input id="setThr" type="number" min="-5" max="5" step="0.1"></label>
         <label class="chk"><input type="checkbox" id="setRecVisible"> record only visible channels (less data; 1 GS/s needs ≤ 8)</label>
         <label>Trigger position — % before trigger <input id="setTrigPos" type="number" min="0" max="100" step="1"></label>
@@ -188,9 +189,11 @@
           <select id="setKeep">
             <option value="all">all</option>
             <option value="activity">only with activity (software filter)</option>
+            <option value="uart">only with UART data (software serial trigger)</option>
           </select></label>
         <label>Software-trigger channels <input id="setKeepCh" placeholder="e.g. 1,2 — empty = any"></label>
-        <label class="chk"><input type="checkbox" id="setStopAct"> stop continuous run on activity</label>
+        <label>UART match <span class="pwmrow"><input id="setUartCh" type="number" min="1" max="16" title="channel"><input id="setUartBaud" type="number" min="1" title="baud rate"><input id="setUartData" placeholder='text, or hex: 0x68 65' title="text, or hex bytes starting with 0x"></span></label>
+        <label class="chk"><input type="checkbox" id="setStopAct"> stop continuous run on activity / UART match</label>
         <label>Stop after N captures <input id="setStopAfter" type="number" min="0" placeholder="0 = never"></label>
         <label>Captures kept in memory <input id="setMax" type="number" min="5" max="5000"></label>
       </fieldset>
@@ -215,7 +218,7 @@
         <input id="pwm1Duty" type="number" min="0" max="100" value="50" title="duty (%)"><span class="muted">%</span>
         <button type="button" class="mini" id="pwm1Start">start</button><button type="button" class="mini" id="pwm1Stop">stop</button><span id="pwm1State" class="muted"></span></div>
     </fieldset>
-    <p class="muted small">Up to 20 MS/s the data streams in real time; faster rates are buffered in the analyzer's 3.5 Gbit memory (max ≈ 218 M samples per channel) and transferred afterwards, so each capture takes longer. All 16 channels are recorded at every rate.</p>
+    <p class="muted small">Up to 20 MS/s the data streams in real time; faster rates are buffered in the analyzer's 3.5 Gbit memory (max ≈ 218 M samples per channel; with RLE up to 2 G, ending early if the memory fills up) and transferred afterwards, so each capture takes longer. All 16 channels are recorded at every rate.</p>
     <div class="dlg-actions"><button value="ok" class="primary">Done</button></div>
   </form>
 </dialog>

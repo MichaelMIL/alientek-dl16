@@ -55,7 +55,9 @@ Facts:
   of the capture before it. clear_trigger() returns to free-running captures.
 - PWM outputs: pwm_start(output 0/1, freq_hz, duty_percent) / pwm_stop(output).
 - Up to 20 MHz data streams in real time; faster rates are buffered on the device (max
-  ≈ 218 M samples per channel) so each capture takes longer.
+  ≈ 218 M samples per channel) so each capture takes longer. rle=True (hardware compression)
+  allows up to 2000 M samples of quiet signals.
+- wait_for_uart(channel, text) is a software serial trigger.
 - Continuous capture at the default settings records ~500 ms out of every ~650 ms.
 - Captures are shared with the web UI (same server); capture_id defaults to the newest.
 
@@ -217,6 +219,8 @@ def _normalise(body: dict) -> dict:
                           if str(v).upper() != "X"}
     if "trigger_position" in out:
         out["trigger_position"] = min(1.0, max(0.0, float(out["trigger_position"])))
+    if "rle" in out:
+        out["rle"] = bool(out["rle"])
     if "trigger_timeout" in out:
         out["trigger_timeout"] = min(3600.0, max(0.5, float(out["trigger_timeout"])))
     return out
@@ -363,6 +367,9 @@ async def capture_summary(meta: dict, channels: list[int] | None = None) -> str:
         lines.append(f"Idle low: {rng(idle_lo)}")
     if off:
         lines.append(f"Not recorded: {rng(off)}")
+    if meta.get("truncated"):
+        lines.append("Truncated: the analyzer's memory filled up, the capture is shorter than requested "
+                     "(timing between channels may be off — see docs/protocol.md §7.4)")
     return "\n".join(lines)
 
 
@@ -417,7 +424,8 @@ async def analyzer_status() -> str:
     lines = [f"State: {st['state']}" + (f" ({st['message']})" if st.get("message") else ""),
              f"Device: ATK DL16 Plus" + (f", revision {idt.get('revision')}, firmware {idt.get('fw_major')}.{idt.get('fw_minor')}" if idt else ""),
              f"Acquisition: {fr(acq['sample_rate'])}, {acq['depth']:,} samples "
-             f"= {ft(acq['depth'] / acq['sample_rate'])} per capture, threshold {acq['threshold_v']} V",
+             f"= {ft(acq['depth'] / acq['sample_rate'])} per capture, threshold {acq['threshold_v']} V"
+             + (", RLE compression on" if acq.get("rle") else ""),
              "Recorded channels: " + (", ".join(f"CH{c + 1:02d}" for c in rec) if rec else "all 16"),
              "Hardware trigger: " + (f"{trigger_text(trig)} · {acq.get('trigger_position', 0.1) * 100:g} % pre-trigger · "
                                      f"waits {acq.get('trigger_timeout', 10):g} s" if trig else "none (free-running)"),
@@ -460,6 +468,8 @@ async def capture(channels: list[int] | None = None) -> str:
     try:
         meta = await wait_new_capture(last, wait)
     except ToolError:
+        if not st["continuous"]:
+            await post("/api/cancel")
         if acq.get("trigger"):
             names = {"R": "rising", "F": "falling", "C": "any edge", "1": "high", "0": "low"}
             desc = " AND ".join(f"CH{int(c) + 1:02d} {names.get(v, v)}" for c, v in acq["trigger"].items())
@@ -471,14 +481,17 @@ async def capture(channels: list[int] | None = None) -> str:
 
 @mcp.tool()
 async def configure_acquisition(sample_rate_mhz: float | None = None, duration_ms: float | None = None,
-                                threshold_v: float | None = None, channels: list[int] | None = None) -> str:
+                                threshold_v: float | None = None, channels: list[int] | None = None,
+                                rle: bool | None = None) -> str:
     """Set the acquisition for subsequent captures. sample_rate_mhz: one of 1, 2, 4, 5, 10, 20,
     25, 40, 50, 100, 200, 250, 500, 1000 (1000 needs ≤ 8 channels). duration_ms: capture length
     (depth = rate × duration; max ≈ 218 M samples per channel). threshold_v: input threshold,
     −5 … +5 V (1.6 V suits 3.3 V logic). channels: channels to record (1-16; [] = all) — the
     device sends only these, so fewer channels = less data; 1000 MHz needs ≤ 8.
-    Omitted values are kept."""
+    rle: hardware compression — up to 2000 M samples of quiet signals (e.g. 100 s at 20 MHz);
+    the capture ends early ("Truncated") if the device memory fills up. Omitted values are kept."""
     st = (await status())["settings"]
+    rle = bool(st.get("rle")) if rle is None else rle
     rate = int(round(sample_rate_mhz * 1e6)) if sample_rate_mhz is not None else int(st["sample_rate"])
     allowed = (await status()).get("rates") or []
     if allowed and rate not in allowed:
@@ -486,9 +499,12 @@ async def configure_acquisition(sample_rate_mhz: float | None = None, duration_m
                         f"{', '.join(f'{r / 1e6:g}' for r in allowed)}")
     dur = duration_ms if duration_ms is not None else st["depth"] / st["sample_rate"] * 1e3
     depth = max(8, int(round(rate * dur / 1e3)))
-    if depth * NCH > 3_500_000_000:
-        raise ToolError(f"{dur} ms at {rate / 1e6:g} MHz exceeds the device buffer (≈218 M samples/channel)")
-    body = {"sample_rate": rate, "depth": depth}
+    if rle and depth > 2_000_000_000:
+        raise ToolError(f"{dur:g} ms at {rate / 1e6:g} MHz exceeds the RLE limit (2000 M samples/channel)")
+    if not rle and depth * NCH > 3_500_000_000:
+        raise ToolError(f"{dur:g} ms at {rate / 1e6:g} MHz exceeds the device buffer (≈218 M samples/channel) — "
+                        "rle=True allows more for quiet signals")
+    body = {"sample_rate": rate, "depth": depth, "rle": rle}
     if threshold_v is not None:
         body["threshold_v"] = threshold_v
     if channels is not None:
@@ -498,7 +514,7 @@ async def configure_acquisition(sample_rate_mhz: float | None = None, duration_m
     rec = new.get("channels") or []
     chs = ", ".join(f"CH{c + 1:02d}" for c in rec) if rec else "all 16 channels"
     return (f"Acquisition: {fr(new['sample_rate'])}, {new['depth']:,} samples per channel = "
-            f"{ft(new['depth'] / new['sample_rate'])}, threshold {new['threshold_v']} V, recording {chs}{note}")
+            f"{ft(new['depth'] / new['sample_rate'])}, threshold {new['threshold_v']} V, recording {chs}{', RLE on' if new.get('rle') else ''}{note}")
 
 
 @mcp.tool()
@@ -638,6 +654,64 @@ async def wait_for_activity(channels: list[int] | None = None, timeout_s: float 
 
 
 @mcp.tool()
+async def wait_for_uart(channel: int, text: str | None = None, hex_bytes: str | None = None,
+                        baud: int = 115200, timeout_s: float = 30) -> str:
+    """Software serial trigger: capture until the UART (8N1) on `channel` (1-16) contains `text`
+    or `hex_bytes` (e.g. "48 65 0a"), then summarise that capture and give the match times.
+    Each capture is started by the analyzer's hardware trigger on a falling edge (start bit)
+    with 10 % pre-trigger; a message that falls between two captures, or past the capture
+    length, can be missed."""
+    if (text is None) == (hex_bytes is None):
+        raise ToolError("give either text or hex_bytes")
+    try:
+        data = text.encode() if text is not None else bytes.fromhex(hex_bytes.replace("0x", "").replace(",", " "))
+    except ValueError:
+        raise ToolError(f"bad hex_bytes {hex_bytes!r}")
+    if not data:
+        raise ToolError("nothing to search for")
+    if baud <= 0:
+        raise ToolError("baud must be positive")
+    ch0 = ch_ok(channel)
+    await ensure_ready()
+    old = (await status())["settings"]
+    if old.get("channels") and ch0 not in old["channels"]:
+        raise ToolError(f"CH{channel:02d} is not recorded — see configure_acquisition(channels=…)")
+    if old["sample_rate"] < baud * 4:
+        raise ToolError(f"sample rate {fr(old['sample_rate'])} is too low for {baud} baud")
+    caps = await captures()
+    last = caps[-1]["id"] if caps else 0
+    restore = {k: old[k] for k in ("keep", "keep_uart", "stop_after", "stop_on_activity", "trigger",
+                                   "trigger_position", "trigger_timeout")}
+    try:
+        await apply_settings({"keep": "uart", "keep_uart": {"ch": ch0, "baud": baud, "data": data.hex()},
+                              "stop_after": 0, "stop_on_activity": True, "trigger": {str(ch0): "F"},
+                              "trigger_position": 0.1, "trigger_timeout": min(3600.0, max(0.5, timeout_s))})
+        await post("/api/start")
+        meta = None
+        try:
+            meta = await wait_new_capture(last, timeout_s)
+        except ToolError as e:
+            if "no capture arrived" not in str(e):
+                raise
+    finally:
+        await post("/api/cancel")
+        await apply_settings(restore)
+        await settle(restore)
+    if meta is None:
+        return f"{data!r} not seen on CH{channel:02d} at {baud} baud within {timeout_s:g} s."
+    r = await post(f"/api/captures/{meta['id']}/decode",
+                   {"decoders": [{"type": "uart", "name": "UART", "ch": {"rx": ch0}, "baud": baud, "fmt": "hex"}]})
+    ann = r["ann"]
+    vals = bytes(a["val"] & 0xFF for a in ann)
+    hits, i = [], vals.find(data)
+    while i >= 0:
+        hits.append(ft(ann[i]["s"] / rate_of(meta)))
+        i = vals.find(data, i + 1)
+    return (f"Matched {data!r} on CH{channel:02d} at {', '.join(hits[:10])} of the capture.\n"
+            + await capture_summary(meta, [channel]))
+
+
+@mcp.tool()
 async def pwm_loopback_test(output: int = 0, channel: int = 3, freq_hz: float = 1000.0,
                             duty_percent: float = 25.0) -> str:
     """Self-test with a jumper from a PWM pin to a channel input: drive PWM `output`, capture
@@ -650,13 +724,13 @@ async def pwm_loopback_test(output: int = 0, channel: int = 3, freq_hz: float = 
         raise ToolError("freq_hz must be 1 … 20 000 000")
     await ensure_ready()
     st = await status()
-    old = {k: st["settings"][k] for k in ("sample_rate", "depth", "channels", "trigger")}
+    old = {k: st["settings"][k] for k in ("sample_rate", "depth", "channels", "trigger", "rle")}
     rates = st.get("rates") or [20_000_000]
     rate = next((r for r in rates if r >= freq_hz * 50 and r >= 20_000_000), rates[-1])
     depth = int(min(max(rate / freq_hz * 40, 200_000), 50_000_000))
     ch0 = ch_ok(channel)
     try:
-        await apply_settings({"sample_rate": rate, "depth": depth, "channels": [ch0], "trigger": {}})
+        await apply_settings({"sample_rate": rate, "depth": depth, "channels": [ch0], "trigger": {}, "rle": False})
         await post("/api/pwm", {"channel": output, "freq": freq_hz, "duty": duty_percent})
         await asyncio.sleep(0.5)
         caps = await captures()

@@ -53,6 +53,11 @@ SHOTS = [
                            "await __sleep(1200); await fetch('/api/capture', {method: 'POST'}); await __sleep(3000);"
                            "setView(0, 100000); await __sleep(700); __mouse('mousemove', 760, 131); await __sleep(700);"
                            "__mouse('mousemove', 761, 131);", 1.0),
+    ("webapp_rle.png", "", "const H = {'Content-Type': 'application/json'};"
+                           "const set = (b) => fetch('/api/settings', {method: 'POST', headers: H, body: JSON.stringify(b)});"
+                           "await set({rle: true, depth: 400000000, trigger: {}}); await __sleep(500);"
+                           "await fetch('/api/capture', {method: 'POST'}); await __sleep(25000);"
+                           "setView(0, S.n); await __fill();", 1.0),
     ("webapp_search.png", "act", "const s=document.querySelector('#search'); s.value='world';"
                                  "s.dispatchEvent(new Event('input'));", 1.0),
 ]

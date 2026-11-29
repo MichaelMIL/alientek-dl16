@@ -113,6 +113,13 @@ measured by hovering:
 
 ![PWM0 looped back to CH03](images/webapp_pwm.png)
 
+### Long captures (RLE)
+
+![20 s RLE capture at 20 MS/s](images/webapp_rle.png)
+
+20 s at 20 MS/s (400 M samples per channel). `.sr` export is refused above 400 M samples in total
+because it stores every sample; use VCD.
+
 ## Decoders
 
 ![Decoder editor](images/webapp_decoder_dialog.png)
@@ -176,13 +183,15 @@ Settings (gear icon) for unattended runs:
 |---------|--------|
 | **Keep captures: only with activity** | software trigger — captures with no edges (on the *trigger channels*, or any channel) are discarded |
 | **Trigger channels** | e.g. `1,2`; empty = any channel |
-| **Stop continuous run on activity** | stop as soon as a capture with activity arrives |
+| **Keep captures: only with UART data** + **UART match** | software serial trigger — keep only captures whose 8N1 UART (channel, baud) contains the text, or hex bytes starting with `0x`. Combine it with a hardware falling-edge trigger on that channel. Can miss data between captures |
+| **Stop continuous run on activity / UART match** | stop as soon as a capture with activity arrives |
 | **Stop after N captures** | stop automatically |
 | **Captures kept in memory** | ring-buffer size (default 200). Captures are stored as edge lists, so even thousands of typical captures fit in memory |
 | **Sample rate** | 1 MS/s – 1 GS/s (500 MS/s on all 16 channels, 1 GS/s on ≤ 8). Above 20 MS/s captures are buffered on the device and take longer |
 | **Record only visible channels** | the analyzer sends only these channels — less data, faster captures, required for 1 GS/s |
 | **Trigger position / wait** | percentage recorded before the trigger; how long each capture waits for it |
-| **Capture length** | milliseconds per capture (depth = rate × length, max ≈218 M samples per channel) |
+| **Capture length** | milliseconds per capture (depth = rate × length, max ≈218 M samples per channel, 2 G with RLE) |
+| **RLE compression** | hardware compression for long captures of quiet signals; the capture ends early (marked *truncated*) if the device memory fills up. A long capture can be stopped with **Cancel** (the Capture button) |
 | **Input threshold** | −5 … +5 V (1.6 V suits 3.3 V logic) |
 | **Re-arm mode** | `fast` (STOP only, default) or `full` (the vendor's re-arm sequence, ~3.5 s/capture) |
 
@@ -268,7 +277,8 @@ All bodies are JSON.
 | `POST /api/disconnect` | | release the device |
 | `POST /api/capture` | | one capture |
 | `POST /api/start` / `POST /api/stop` | | continuous capture |
-| `POST /api/settings` | any of `rearm`, `keep`, `keep_channels`, `stop_after`, `stop_on_activity`, `max_captures`, `urbs` | update settings |
+| `POST /api/cancel` | | abort the capture in progress and the continuous run |
+| `POST /api/settings` | any of `rearm`, `keep` (`all`/`activity`/`uart`), `keep_uart` `{ch, baud, data (hex)}`, `keep_channels`, `stop_after`, `stop_on_activity`, `max_captures`, `urbs`, `rle` | update settings |
 | `POST /api/record` | `{"on": true, "names": [...]}` | start / stop recording |
 
 ### Data

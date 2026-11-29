@@ -23,7 +23,7 @@ Reverse-engineer the USB protocol and write a Python driver that boots and captu
 |------|---------|
 | `atk/` | **Python library** (deps: numpy, libusb1): `protocol.py` (command payloads, parsers), `driver.py` (`ATK`: init/boot/capture, fast re-arm ≈0.65 s), `analysis.py` (edge lists, stats, UART/SPI/I2C, .sr/.vcd/.csv), `recordings.py` (on-disk format), `record.py` (CLI `python3 -m atk.record`) |
 | `webapp/` | **Web viewer**: `server.py` (aiohttp backend, owns the device) + `static/` front end. Run `python3 -m webapp` → http://127.0.0.1:8080 |
-| `mcp_server/` + `.mcp.json` | **MCP server** (24 tools), `python3 -m mcp_server`; talks to webapp over HTTP and auto-starts it |
+| `mcp_server/` + `.mcp.json` | **MCP server** (25 tools), `python3 -m mcp_server`; talks to webapp over HTTP and auto-starts it |
 | `data/` | `recordings/` (sessions; clean reference `20261128-175432`), `usb_captures/` (only `*.analyzer.pcapng` tracked — raw traces contain keyboard traffic), `samples/`, `raw/` (big local dumps, gitignored), `exports/` (gitignored) |
 | `docs/` | Documentation + presentation + images; `docs/tools/` regenerates images. Keep in sync with code |
 | `firmware/esp_hello/` | MicroPython test signal for the D1 mini (`d1mini_backup.bin` here is gitignored — may hold Wi-Fi creds) |
@@ -74,7 +74,8 @@ Keep these docs updated when the protocol understanding or the tools change.
 - [x] Simple trigger (0x12), channel selection, 1 GHz, PWM (0x17), no vendor app needed
 - [x] Serial (0x14) / stage (0x13) triggers, roll mode: DL32-only, not available on the DL16 Plus (docs/protocol.md §3.3.1)
 - [x] RLE decoded, `capture(rle=True)` (docs/protocol.md §7.4)
-- [ ] RLE in web app + MCP — see `TODO.md`
+- [x] RLE + software serial trigger (UART) in library, web app, MCP
+- [ ] RLE channel alignment after memory-full — see `TODO.md`
 
 ## Notes
 - `usbmon` must be unloaded before running scripts (it steals IN packets): `sudo rmmod usbmon`

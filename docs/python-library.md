@@ -319,4 +319,9 @@ cap.nsamples, cap.truncated                        # truncated: device memory fi
 ```
 
 The device compresses in hardware, so quiet signals allow far more than the usual ≈218 M samples
-(library limit 2³¹ − 8). Avoid `cap.packed` / `cap.bits()` here, they expand everything in memory.
+(library limit 2 000 M). Avoid `cap.packed` / `cap.bits()` here, they expand everything in memory.
+
+`atk.cancel.set()` from another thread aborts a running capture (`ATKError("capture cancelled")`).
+
+`analysis.find_uart(sig, rate, b"hello", baud=115200)` returns the start sample of every occurrence
+of the bytes in an 8N1 UART channel (software serial trigger).

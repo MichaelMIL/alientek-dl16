@@ -30,6 +30,7 @@ from atk import driver as D
 from atk import analysis as A
 from atk import protocol as P
 from atk.recordings import (Cap, save_capture, load_capture_file, load_capture_rate, load_capture_enabled,
+                            load_capture_truncated,
                             list_recordings, REC_DIR, RATE, DEFAULT_NAMES)
 
 HERE = os.path.dirname(os.path.abspath(__file__))          # webapp/
@@ -40,6 +41,10 @@ WEB_DIR = os.path.join(HERE, "static")
 # Capture store
 # ---------------------------------------------------------------------------
 
+MAX_EDGES = 300_000_000            # edges kept in memory over all captures (4 bytes each)
+MAX_SR_SAMPLES = 400_000_000       # .sr export expands every sample (2 bytes each)
+
+
 class Store:
     def __init__(self, max_caps=200):
         self.lock = threading.Lock()
@@ -48,14 +53,18 @@ class Store:
         self.max_caps = max_caps
         self.decode_cache: "collections.OrderedDict[tuple, list]" = collections.OrderedDict()
 
-    def add(self, t, signals, seq, gap_ms=None, session=None, rate=RATE, enabled=None) -> tuple[Cap, list[int]]:
+    def add(self, t, signals, seq, gap_ms=None, session=None, rate=RATE, enabled=None,
+            truncated=False) -> tuple[Cap, list[int]]:
         with self.lock:
-            cap = Cap(self.next_id, t, signals, seq, gap_ms, session, rate, enabled)
+            cap = Cap(self.next_id, t, signals, seq, gap_ms, session, rate, enabled, truncated)
             self.next_id += 1
             self.caps[cap.id] = cap
             dropped = []
-            while len(self.caps) > self.max_caps:
-                dropped.append(self.caps.popitem(last=False)[0])
+            total = sum(s.nedges for c in self.caps.values() for s in c.signals)
+            while len(self.caps) > self.max_caps or (total > MAX_EDGES and len(self.caps) > 1):
+                cid, old = self.caps.popitem(last=False)
+                total -= sum(s.nedges for s in old.signals)
+                dropped.append(cid)
             return cap, dropped
 
     def get(self, cid: int) -> Cap:
@@ -111,7 +120,8 @@ class Worker(threading.Thread):
                          "urbs": 32, "sample_rate": D.SAMPLE_RATE, "depth": D.DEPTH,
                          "threshold_v": P.DEFAULT_THRESHOLD_V,
                          "trigger": {}, "trigger_position": 0.1, "trigger_timeout": 10.0,
-                         "channels": [], "pwm": {"0": None, "1": None}}
+                         "channels": [], "rle": False,
+                         "keep_uart": {"ch": 1, "baud": 115200, "data": ""}, "pwm": {"0": None, "1": None}}
         self.stats = {"captures": 0, "skipped": 0, "errors": 0, "cycle_s": None,
                       "coverage": None, "run_start": None, "run_captures": 0}
         self._stop = threading.Event()
@@ -188,7 +198,7 @@ class Worker(threading.Thread):
             self._push_status()
         elif cmd == "settings":
             try:
-                kw = self._validate(kw)
+                kw = self._validate(kw, self.settings)
             except ValueError as e:
                 self.srv.log(f"settings rejected: {e}", "error")
                 self._push_status()
@@ -239,16 +249,25 @@ class Worker(threading.Thread):
             self._push_status()
 
     @staticmethod
-    def _validate(kw: dict) -> dict:
+    def _validate(kw: dict, cur: dict) -> dict:
+        """Normalise `kw`; limits that depend on several settings are checked with `cur`."""
         kw = dict(kw)
+        if "rle" in kw:
+            kw["rle"] = bool(kw["rle"])
+        if "keep" in kw and kw["keep"] not in ("all", "activity", "uart"):
+            raise ValueError(f"unknown keep mode {kw['keep']!r}")
+        if "keep_uart" in kw:
+            u = {**cur["keep_uart"], **(kw["keep_uart"] or {})}
+            u = {"ch": int(u["ch"]), "baud": int(u["baud"]), "data": bytes.fromhex(u["data"] or "").hex()}
+            if not 0 <= u["ch"] < D.NCH or u["baud"] <= 0:
+                raise ValueError("bad serial trigger channel or baud rate")
+            kw["keep_uart"] = u
         if "sample_rate" in kw:
             kw["sample_rate"] = int(kw["sample_rate"])
             if kw["sample_rate"] not in P.RATE_INDEX:
                 raise ValueError(f"unsupported sample rate {kw['sample_rate']}")
         if "depth" in kw:
             kw["depth"] = max(8, -(-int(kw["depth"]) // 8) * 8)
-            if kw["depth"] * D.NCH > 3_500_000_000:
-                raise ValueError("depth too large (max ≈ 218 M samples per channel)")
         if "threshold_v" in kw:
             kw["threshold_v"] = round(float(kw["threshold_v"]), 1)
             if not -5 <= kw["threshold_v"] <= 5:
@@ -271,9 +290,14 @@ class Worker(threading.Thread):
             if any(not 0 <= c < D.NCH for c in ch):
                 raise ValueError("channels must be 0 … 15")
             kw["channels"] = [] if len(ch) == D.NCH else ch
-        rate = kw.get("sample_rate")
+        new = {**cur, **kw}
+        if new["rle"] and new["depth"] > D.MAX_RLE_DEPTH:
+            raise ValueError(f"depth too large (RLE: max {D.MAX_RLE_DEPTH / 1e6:g} M samples per channel)")
+        if not new["rle"] and new["depth"] * D.NCH > 3_500_000_000:
+            raise ValueError("depth too large (max ≈ 218 M samples per channel without RLE)")
+        rate = new["sample_rate"]
         if rate in P.MAX_CHANNELS:
-            n = len(kw.get("channels") or []) or D.NCH
+            n = len(new["channels"] or []) or D.NCH
             if n > P.MAX_CHANNELS[rate]:
                 raise ValueError(f"{rate / 1e6:g} MHz needs ≤ {P.MAX_CHANNELS[rate]} recorded channels")
         return kw
@@ -309,15 +333,21 @@ class Worker(threading.Thread):
             self.srv.log(f"connect failed: {e}", "error")
 
     def _capture(self, continuous: bool):
+        self.dev.cancel.clear()
         self.state = "capturing"
         t_cycle = time.monotonic()
+        if self.settings["trigger"] or self.settings["depth"] / self.settings["sample_rate"] > 1.5:
+            self._push_status()                       # long enough to show (and cancel)
         try:
             st = self.settings
             trig = {int(k): v for k, v in st["trigger"].items()} or None
             c = self.dev.capture(trigger=trig, trigger_position=st["trigger_position"],
-                                 trigger_timeout=st["trigger_timeout"], channels=st["channels"] or None)
+                                 trigger_timeout=st["trigger_timeout"], channels=st["channels"] or None,
+                                 rle=st["rle"])
         except D.ATKError as e:
-            if self.settings["trigger"] and "incomplete capture: 0/" in str(e):
+            if "cancelled" in str(e):
+                self.srv.log("capture cancelled", "info")
+            elif self.settings["trigger"] and "incomplete capture: 0/" in str(e):
                 self.srv.log(f"no trigger within {self.settings['trigger_timeout']:g} s", "info")
             else:
                 self.stats["errors"] += 1
@@ -337,7 +367,9 @@ class Worker(threading.Thread):
             return
         self.state = "ready"
 
-        sigs = A.signals_from_packed(c.packed)
+        sigs = A.signals_from_capture(c)
+        if c.truncated:
+            self.srv.log(f"device memory full: {sigs[0].n / c.rate:.3f} s of {c.depth / c.rate:g} s recorded", "warn")
         dur = sigs[0].n / c.rate
         gap = None if self.last_end is None else max(0.0, (c.t_start - self.last_end) * 1e3)
         self.last_end = c.t_start + dur
@@ -353,13 +385,16 @@ class Worker(threading.Thread):
         # software trigger / keep filter
         chans = self.settings["keep_channels"] or list(range(D.NCH))
         active = any(sigs[int(ch)].nedges for ch in chans)
-        if self.settings["keep"] == "activity" and not active:
+        if self.settings["keep"] == "uart":
+            u = self.settings["keep_uart"]
+            active = not u["data"] or bool(A.find_uart(sigs[u["ch"]], c.rate, bytes.fromhex(u["data"]), u["baud"]))
+        if self.settings["keep"] != "all" and not active:
             self.stats["skipped"] += 1
             self.srv.publish({"type": "skipped", "seq": self.seq, "stats": self.stats})
         else:
             cap, dropped = self.srv.store.add(c.t_start, sigs, self.seq, gap,
                                               os.path.basename(self.recording) if self.recording else None,
-                                              c.rate, list(c.channels))
+                                              c.rate, list(c.channels), c.truncated)
             if self.recording:
                 try:
                     save_capture(self.recording, cap)
@@ -376,7 +411,7 @@ class Worker(threading.Thread):
                 self.srv.log(f"stopped after {n_lim} captures")
             elif self.settings["stop_on_activity"] and active:
                 self.continuous = False
-                self.srv.log("trigger: activity detected — stopped")
+                self.srv.log("software trigger: match — stopped")
         self._push_status()
 
 
@@ -425,6 +460,7 @@ class Server:
         r.add_get("/api/status", self.h_status)
         for name in ("connect", "disconnect", "capture", "start", "stop"):
             r.add_post(f"/api/{name}", self._cmd(name))
+        r.add_post("/api/cancel", self.h_cancel)
         r.add_post("/api/settings", self.h_settings)
         r.add_post("/api/record", self.h_record)
         r.add_post("/api/pwm", self.h_pwm)
@@ -475,14 +511,19 @@ class Server:
 
     async def h_settings(self, req):
         body = await req.json()
-        merged = {**self.worker.settings, **body}          # validate against current settings
         try:
-            self.worker._validate({k: merged[k] for k in ("sample_rate", "channels") if k in merged}
-                                  | {k: v for k, v in body.items() if k in ("depth", "threshold_v", "trigger",
-                                                                            "trigger_position", "trigger_timeout")})
-        except (ValueError, TypeError) as e:
+            self.worker._validate(body, self.worker.settings)
+        except (ValueError, TypeError, KeyError) as e:
             raise web.HTTPBadRequest(text=str(e))
         self.worker.post("settings", **body)
+        return web.json_response({"ok": True})
+
+    async def h_cancel(self, req):
+        """Abort the capture in progress (and a continuous run). Not queued: the worker is busy."""
+        dev = self.worker.dev
+        self.worker.continuous = False
+        if dev and self.worker.state == "capturing":
+            dev.cancel.set()
         return web.json_response({"ok": True})
 
     async def h_pwm(self, req):
@@ -556,6 +597,9 @@ class Server:
         if fmt in ("sr", "vcd") and any(c.rate != rate for c in caps):
             raise web.HTTPBadRequest(text="captures use different sample rates — export them separately")
 
+        if fmt == "sr" and sum(c.signals[0].n for c in caps) > MAX_SR_SAMPLES:
+            raise web.HTTPBadRequest(text="too many samples for .sr (it stores every sample) — export VCD instead")
+
         def work():
             if fmt == "sr":
                 return A.export_sr(caps, names, rate), "application/zip", "sr"
@@ -595,7 +639,7 @@ class Server:
                 seq = int(os.path.basename(f)[4:10])
                 gap = None if prev_end is None else max(0.0, (t - prev_end) * 1e3)
                 prev_end = t + sigs[0].n / rate
-                self.store.add(t, sigs, seq, gap, name, rate, enabled)
+                self.store.add(t, sigs, seq, gap, name, rate, enabled, load_capture_truncated(f))
             return len(files)
         n = await self.run_blocking(work)
         self.log(f"loaded recording {name} ({n} captures)")
