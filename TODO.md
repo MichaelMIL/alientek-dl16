@@ -10,15 +10,15 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
 
 ## Protocol
 
-- [ ] **Serial trigger (0x14)** — hardware trigger on a UART / I2C / SPI byte pattern
-  (e.g. fire exactly on the `h` of the D1 mini's "hello world"). Today serial patterns can
-  only be searched in software after a capture.
-- [ ] **Stage trigger (0x13)** — multi-stage trigger: fire only after a sequence of
-  conditions (ATK-Logic's advanced trigger).
+- [x] ~~**Serial trigger (0x14)**~~ and ~~**stage trigger (0x13)**~~ — **not available on the
+  DL16 Plus**: the vendor app and manual (§5.12) restrict advanced triggers to the DL32 series.
+  0x14 is decoded and was tested live, it never fires — see docs/protocol.md §3.3.1.
+  0x13 was not tested, it sits behind the same gate.
+- [ ] **Software serial trigger** (replacement idea) — hardware-trigger on the start-bit edge,
+  decode, keep only captures containing the wanted bytes. Can miss data between captures.
 - [ ] **RLE capture** — the flag bit is known (`0x40` in the `0x11` flags byte), the
   compressed stream format is not. Would allow much longer captures of slow signals.
-- [ ] **Roll mode** — continuous scrolling acquisition instead of repeated captures
-  (current re-arm leaves ~0.2 s gaps).
+- [x] ~~**Roll mode**~~ — DL32 only (manual §5.3.4); not tested on the DL16 Plus.
 
 ## Integration (after each protocol item)
 

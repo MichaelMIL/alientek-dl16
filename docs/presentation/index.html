@@ -492,8 +492,8 @@ Idle high: CH01 · Idle low: CH03 … CH16
     </div>
     <div class="col" style="gap:14px">
       <div class="card"><h3>✅ No vendor app</h3><p style="margin:0">ATK's connect sequence is ours; a power cycle with the fallback disabled booted fine. The "FPGA init" was a myth.</p></div>
-      <div class="card"><h3>🔒 Stage &amp; serial triggers</h3><p style="margin:0"><code>0x13</code> / <code>0x14</code> — built in the same <code>SessionController::start()</code>.</p></div>
-      <div class="callout"><b>Also open:</b> RLE and roll mode.</div>
+      <div class="card"><h3>🔒 Stage &amp; serial triggers</h3><p style="margin:0"><code>0x13</code> / <code>0x14</code> — DL32 only; <code>0x14</code> decoded, never fires on the DL16 Plus.</p></div>
+      <div class="callout"><b>Also open:</b> RLE (roll mode is DL32 only).</div>
     </div>
   </div>
 </section>

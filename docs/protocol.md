@@ -108,6 +108,24 @@ All conditions must hold at once. The pre-trigger amount is the trigger-position
 at the trigger. Pre-trigger alignment is ±1 frame (16 256 samples). A trigger that never fires
 leaves the device waiting; `CMD_STOP` cancels it.
 
+#### 3.3.1 Serial trigger (`0x14`) — DL32 only
+
+Decoded from `SessionController::start` / `triggerStringToByte`:
+
+```
+payload = [data ch][width][value u16 LE][clock ch][edge: 1 rising, 0 falling]
+          [start condition 16 B][stop condition 16 B]          (38 bytes)
+condition = one nibble per channel as in 0x12, zero-padded to 32 channels
+            (vendor strings are read backwards: last character = channel 0)
+```
+
+Channel numbers get the device's channel offset added (taken as 0 here). It does **not** work on
+the DL16 Plus: the vendor code builds `0x13`/`0x14` only for series 1 (`0=DL16, 1=DL32`), and the
+manual (§5.12) says advanced triggers support the DL32 only. Live test 2026-11-29, with PWM0 as
+clock on CH03 and UART data on CH02: `0x14` never fired (0 frames), including trivially true
+1-bit conditions, while `0x12` fired before and after in the same session. Sending `0x12` after
+`0x14` just starts a free-running capture. `0x13` was not tested.
+
 ### 3.4 Channel selection
 
 The enabled bit (`0x8`) of each nibble in `0x12` selects which channels are recorded. The
@@ -251,5 +269,6 @@ def split_channels(raw: bytes):
 | `0x11` fields | **solved** — flags, threshold, rate index, depth, trigger position (§7.3, [reverse-engineering.md §14](reverse-engineering.md#14-phase-12--decoding-the-capture-parameters)) |
 | Simple trigger, channel selection, PWM | **solved** (§3.3–3.5) |
 | Power-up init | **not needed** (§2) |
-| Stage / serial triggers (`0x13`, `0x14`) | not decoded |
-| RLE and roll mode | not decoded |
+| Stage / serial triggers (`0x13`, `0x14`) | DL32 only; `0x14` decoded, never fires on the DL16 Plus (§3.3.1) |
+| RLE | not decoded (supported by the DL16 per the manual) |
+| Roll mode | DL32 only (manual §5.3.4) |
