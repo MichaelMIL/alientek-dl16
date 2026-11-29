@@ -139,6 +139,14 @@ and binary.
 Decoders run on the server and results are cached per capture. Decoder settings, channel
 names and colours are stored in the browser (localStorage).
 
+### Waveform search
+
+![Waveform search](images/webapp_find.png)
+
+Set the search box to **waveform** and type conditions such as `CH02=F CH03=1` (R rising, F
+falling, C any edge, 1 high, 0 low; channel names work too). All must hold at once; ‹ › step
+through the matches. With both cursors set, only the range between them is searched.
+
 ### Search and annotation table
 
 ![Searching decoded data](images/webapp_search.png)
@@ -187,10 +195,11 @@ Settings (gear icon) for unattended runs:
 | **Stop continuous run on activity / UART match** | stop as soon as a capture with activity arrives |
 | **Stop after N captures** | stop automatically |
 | **Captures kept in memory** | ring-buffer size (default 200). Captures are stored as edge lists, so even thousands of typical captures fit in memory |
-| **Sample rate** | 1 MS/s – 1 GS/s (500 MS/s on all 16 channels, 1 GS/s on ≤ 8). Above 20 MS/s captures are buffered on the device and take longer |
+| **Sample rate** | 1 MS/s – 1 GS/s (500 MS/s on all 16 channels, 1 GS/s on ≤ 8). Above rate × channels = 320 MS/s captures are buffered on the device and take longer |
 | **Record only visible channels** | the analyzer sends only these channels — less data, faster captures, required for 1 GS/s |
 | **Trigger position / wait** | percentage recorded before the trigger; how long each capture waits for it |
-| **Capture length** | milliseconds per capture (depth = rate × length, max ≈218 M samples per channel, 2 G with RLE) |
+| **Capture length** | milliseconds per capture (depth = rate × length, 16 channels: 1 G samples while streaming, 218 M buffered or with a pre-trigger, 2 G with RLE) |
+| **Glitch filter** | `channel:ns` list, e.g. `2:100, 3:50` — hides pulses up to that width everywhere (view, measurements, decoders, exports), also in captures already in memory; recordings keep the original data |
 | **RLE compression** | hardware compression for long captures of quiet signals; the capture ends early (marked *truncated*) if the device memory fills up. A long capture can be stopped with **Cancel** (the Capture button) |
 | **Input threshold** | −5 … +5 V (1.6 V suits 3.3 V logic) |
 | **Re-arm mode** | `fast` (STOP only, default) or `full` (the vendor's re-arm sequence, ~3.5 s/capture) |
@@ -278,7 +287,7 @@ All bodies are JSON.
 | `POST /api/capture` | | one capture |
 | `POST /api/start` / `POST /api/stop` | | continuous capture |
 | `POST /api/cancel` | | abort the capture in progress and the continuous run |
-| `POST /api/settings` | any of `rearm`, `keep` (`all`/`activity`/`uart`), `keep_uart` `{ch, baud, data (hex)}`, `keep_channels`, `stop_after`, `stop_on_activity`, `max_captures`, `urbs`, `rle` | update settings |
+| `POST /api/settings` | any of `rearm`, `keep` (`all`/`activity`/`uart`), `keep_uart` `{ch, baud, data (hex)}`, `keep_channels`, `stop_after`, `stop_on_activity`, `max_captures`, `urbs`, `rle`, `glitch` `{ch: ns}` | update settings |
 | `POST /api/record` | `{"on": true, "names": [...]}` | start / stop recording |
 
 ### Data
@@ -288,6 +297,7 @@ All bodies are JSON.
 | `GET /api/captures` | | list of capture metadata (`id`, `seq`, `t`, `dur`, `gap_ms`, `edges[16]`, `l0[16]`, `high[16]`, `session`) |
 | `DELETE /api/captures` | | clear memory |
 | `GET /api/captures/{id}/wave` | `start`, `end`, `px`, `ch` (comma list) | per channel exact edges or a per-pixel summary |
+| `GET /api/captures/{id}/find` | `cond` (JSON, e.g. `{"1":"F"}`), `start`, `end`, `limit` | waveform search: sample positions and total |
 | `GET /api/captures/{id}/measure` | `ch`, `t` | level, pulse width, period, duty around sample `t` |
 | `GET /api/captures/{id}/stats` | `ch` (comma list, optional) | per-channel statistics (frequency, duty, pulse widths, …) |
 | `GET /api/captures/{id}/edges` | `ch`, `start`, `end`, `limit` | exact edges in a window |

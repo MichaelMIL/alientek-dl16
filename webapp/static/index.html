@@ -100,6 +100,7 @@
       <div class="vb-title" id="vbTitle">No capture yet — press <kbd>Space</kbd> to capture</div>
       <div class="vb-tools">
         <div class="search">
+          <select id="searchMode" title="what to search"><option value="dec">data</option><option value="wave">waveform</option></select>
           <input id="search" placeholder="Search decoded data…" spellcheck="false">
           <button class="mini" id="searchPrev" title="Previous match">‹</button>
           <button class="mini" id="searchNext" title="Next match">›</button>
@@ -177,6 +178,7 @@
         <label class="chk"><input type="checkbox" id="setRle"> RLE compression (long captures of quiet signals)</label>
         <label>Input threshold (V) <input id="setThr" type="number" min="-5" max="5" step="0.1"></label>
         <label class="chk"><input type="checkbox" id="setRecVisible"> record only visible channels (less data; 1 GS/s needs ≤ 8)</label>
+        <label>Glitch filter (channel:ns) <input id="setGlitch" placeholder="e.g. 2:100, 3:50 — empty = off" title="removes pulses up to this width; recordings keep the original data"></label>
         <label>Trigger position — % before trigger <input id="setTrigPos" type="number" min="0" max="100" step="1"></label>
         <label>Wait for trigger (s) <input id="setTrigWait" type="number" min="0.5" step="0.5"></label>
         <p class="muted small" style="margin:-4px 0 10px">Set trigger conditions per channel in the channel list (↑ ↓ ↕ 1 0); all must hold at once. <button type="button" class="mini" id="trigClear">clear triggers</button></p>
@@ -218,7 +220,7 @@
         <input id="pwm1Duty" type="number" min="0" max="100" value="50" title="duty (%)"><span class="muted">%</span>
         <button type="button" class="mini" id="pwm1Start">start</button><button type="button" class="mini" id="pwm1Stop">stop</button><span id="pwm1State" class="muted"></span></div>
     </fieldset>
-    <p class="muted small">Up to 20 MS/s the data streams in real time; faster rates are buffered in the analyzer's 3.5 Gbit memory (max ≈ 218 M samples per channel; with RLE up to 2 G, ending early if the memory fills up) and transferred afterwards, so each capture takes longer. All 16 channels are recorded at every rate.</p>
+    <p class="muted small">While rate × channels ≤ 320 MS/s (20 MS/s × 16, 50 MS/s × 6 …) the data streams in real time, up to 1 G samples per channel (16 channels); otherwise it is buffered in the analyzer's 3.5 Gbit memory (with RLE up to 2 G samples, ending early if the memory fills up) and transferred afterwards, so each capture takes longer. All 16 channels are recorded at every rate.</p>
     <div class="dlg-actions"><button value="ok" class="primary">Done</button></div>
   </form>
 </dialog>

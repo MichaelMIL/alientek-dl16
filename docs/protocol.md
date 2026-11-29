@@ -152,9 +152,9 @@ channel 2 jumper: 1 kHz … 20 MHz exact (to the 5 ns step), duty within 0.04 %.
 | Response | First bytes | Notes |
 |----------|-------------|-------|
 | Not ready | `ff ff ff ff …` (512 B) | Repeat the probe |
-| Identity | `0a 81 01 61 01 09 02 00 …` | revision `'a'` (0x61), firmware **9.2** (bytes 5–6). Static |
+| Identity | `0a 81 01 61 01 09 02 00 …` | byte 3 mode (`'a'` application, `'b'` bootloader) · bytes 4–5 MCU version 1·10 + 9 = **19** · byte 6 hardware version **2** · byte 8 level (1 = Plus). Static |
 | Ack | `0a 87 01 NN NN NN …` | `NN` = session counter, +1 per exchange, persists across host sessions |
-| Capability | `0a 02 10 02 36 00 …` | Reply to `CMD_FPGA`; byte 4 = 0x36 (54) |
+| Capability | `0a 02 10 02 36 00 …` | Reply to `CMD_FPGA`. De-interleaved: `0a 02 0d 00 ff 00` `01 02 10` `02 16` `0b 08` `DL16` `00 0b` — FPGA version 2·100 + 0x16 = **222**, model name; `0b 08` unknown (the vendor computes 1108 from it) |
 | Arm-status cycle | `0d 00 16 0b` · `ff 00 08 44` · `01 02 4c 31` · `0a 02 10 02 36` (repeating) | Sent by an already-armed device after `CMD_FPGA` / `CMD_CFG_1` |
 
 ## 5. Boot sequence
@@ -235,8 +235,10 @@ words interleaved round-robin, exactly like commands. After de-interleaving:
 
   Indices 0 and 15 fall back to 500 MHz.
 
-  Up to 20 MS/s the stream is real time; above, the device buffers in its 3.5 Gbit memory
-  (≈218 M samples per channel) and transfers afterwards.
+  While rate × channels ≤ 320 MS/s (20 MS/s × 16, 50 MS/s × 6, 100 MS/s × 3) the stream is real
+  time and its length is not limited by the device (1 G samples × 16 channels verified lossless);
+  otherwise, or with the buffer flag, it goes through the 3.5 Gbit device memory (depth × channels:
+  218 M on 16 channels, 1.17 G on 3, verified) and is transferred afterwards.
 * **Depth** — any number of samples; the device pads each channel to a multiple of 16 bytes
   with `0x55`/`0xAA` (also the unused bits of the last byte), so keep depths a multiple of 8.
 * Channel numbers 0–15 match the pin labels printed on the device; the software calls them

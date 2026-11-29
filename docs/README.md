@@ -3,6 +3,7 @@
 | Document | Contents |
 |----------|----------|
 | [reverse-engineering.md](reverse-engineering.md) | **How the USB protocol was reverse-engineered** — tools, every phase, dead ends, timeline, open problems |
+| [hidden-features.md](hidden-features.md) | Functions found in the vendor binary that are not implemented here |
 | [protocol.md](protocol.md) | Protocol reference — endpoints, every command byte-for-byte, responses, boot and capture sequences, stream and sample format |
 | [python-library.md](python-library.md) | `atk.driver` / `atk.analysis` API, file formats, `atk/record.py` CLI, other scripts |
 | [web-app.md](web-app.md) | The **ATK Logic** web app — usage guide with screenshots, keyboard shortcuts, HTTP/WebSocket API, architecture |

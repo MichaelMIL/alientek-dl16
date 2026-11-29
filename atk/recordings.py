@@ -20,15 +20,32 @@ RATE = SAMPLE_RATE
 DEFAULT_NAMES = [f"CH{c + 1:02d}" for c in range(NCH)]
 
 
+def filter_signals(signals: list, glitch: dict, rate: int) -> list:
+    """Apply a glitch filter {channel: pulse width in ns}; pulses up to that width are removed."""
+    g = {int(c): int(ns * rate / 1e9 + 1e-6) for c, ns in glitch.items()}
+    return [s.filtered(g[c]) if g.get(c) else s for c, s in enumerate(signals)]
+
+
 class Cap:
-    __slots__ = ("id", "t", "signals", "seq", "gap_ms", "session", "rate", "enabled", "truncated")
+    __slots__ = ("id", "t", "raw", "_view", "glitch", "seq", "gap_ms", "session", "rate", "enabled", "truncated")
 
     def __init__(self, id, t, signals, seq, gap_ms=None, session=None, rate=RATE, enabled=None,
                  truncated=False):
-        self.id, self.t, self.signals, self.seq = id, t, signals, seq
+        self.id, self.t, self.raw, self.seq = id, t, signals, seq
+        self.glitch, self._view = {}, None
         self.gap_ms, self.session, self.rate = gap_ms, session, int(rate)
         self.truncated = bool(truncated)          # RLE capture cut short by a full device memory
         self.enabled = list(range(len(signals))) if enabled is None else [int(c) for c in enabled]
+
+    @property
+    def signals(self) -> list[A.Signal]:
+        """Signals after the glitch filter (`raw` = as recorded)."""
+        if self._view is None:
+            self._view = filter_signals(self.raw, self.glitch, self.rate)
+        return self._view
+
+    def set_glitch(self, glitch: dict):
+        self.glitch, self._view = dict(glitch), None
 
     def meta(self) -> dict:
         return {"id": self.id, "t": self.t, "seq": self.seq, "n": self.signals[0].n,
@@ -41,10 +58,10 @@ class Cap:
 
 
 def save_capture(dirpath: str, cap: Cap):
-    arrs = {f"e{c}": s.e for c, s in enumerate(cap.signals)}
+    arrs = {f"e{c}": s.e for c, s in enumerate(cap.raw)}
     np.savez_compressed(os.path.join(dirpath, f"cap_{cap.seq:06d}.npz"),
-                        l0=np.array([s.l0 for s in cap.signals], np.uint8),
-                        n=np.array([s.n for s in cap.signals], np.int64),
+                        l0=np.array([s.l0 for s in cap.raw], np.uint8),
+                        n=np.array([s.n for s in cap.raw], np.int64),
                         t=np.array([cap.t]), rate=np.array([cap.rate], np.int64),
                         enabled=np.array(cap.enabled, np.int8),
                         truncated=np.array([cap.truncated]), **arrs)

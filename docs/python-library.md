@@ -105,9 +105,9 @@ Use it as a context manager (`with ATK() as dev:`) or call `open()` / `close()`.
 | `boot()` | Probe → identity → CFG → FPGA → parameters → START. Handles the "already armed" case. Sets `dev.identity`. Raises `ATKError` if the device does not answer. |
 | `init(allow_atk=False)` | `boot()`. With `allow_atk=True`, fall back to launching ATK-Logic once if the device does not answer (not needed in practice). |
 | `pwm(channel, freq_hz, duty_percent=50)` / `pwm_stop(channel=None)` | Drive PWM output 0 / 1 (3.3 V, 1 Hz … 20 MHz, 5 ns resolution) / stop one or both. |
-| `capture(timeout=None, rearm=None, cfg1=None, drain_ms=None, depth=None, sample_rate=None, threshold_v=None, trigger=None, trigger_position=0.01, trigger_timeout=30, buffer=None, channels=None) → Capture` | One complete capture with the given (or default) acquisition, then return the device to idle. `trigger={ch: 'R'\|'F'\|'C'\|'1'\|'0'}` waits for all conditions (0-based channels); `trigger_position` is the pre-trigger fraction (buffer mode is enabled automatically for it); `channels` selects which channels are recorded (the device sends only those; 1 GHz needs ≤ 8). Above 20 MS/s the device buffers the capture (max ≈218 M samples/channel) and transfers it afterwards; the timeout scales automatically. Raises `ATKError("incomplete capture …")` if fewer than 9 856 data frames arrived — the device is still re-armed and usable. |
+| `capture(timeout=None, rearm=None, cfg1=None, drain_ms=None, depth=None, sample_rate=None, threshold_v=None, trigger=None, trigger_position=0.01, trigger_timeout=30, buffer=None, channels=None) → Capture` | One complete capture with the given (or default) acquisition, then return the device to idle. `trigger={ch: 'R'\|'F'\|'C'\|'1'\|'0'}` waits for all conditions (0-based channels); `trigger_position` is the pre-trigger fraction (buffer mode is enabled automatically for it); `channels` selects which channels are recorded (the device sends only those; 1 GHz needs ≤ 8). Above rate × channels = 320 MS/s, or with a pre-trigger, the device buffers the capture (3.5 Gbit in total) and transfers it afterwards; limits: `protocol.max_depth()`; the timeout scales automatically. Raises `ATKError("incomplete capture …")` if fewer than 9 856 data frames arrived — the device is still re-armed and usable. |
 
-Attributes: `identity` (dict: `revision`, `fw_major`, `fw_minor`, …), `state`
+Attributes: `identity` (dict: `mode`, `mcu_version`, `hw_version`, `level`, `fpga_version`, `model`; `protocol.describe_device()` formats it), `state`
 (`"closed"`, `"open"`, `"idle"`, `"capturing"`).
 
 ### `class Capture`
@@ -318,10 +318,28 @@ sigs = analysis.signals_from_capture(cap)          # edge lists, without expandi
 cap.nsamples, cap.truncated                        # truncated: device memory filled up
 ```
 
-The device compresses in hardware, so quiet signals allow far more than the usual ≈218 M samples
+The device compresses in hardware, so quiet signals allow far more than its memory
 (library limit 2 000 M). Avoid `cap.packed` / `cap.bits()` here, they expand everything in memory.
 
 `atk.cancel.set()` from another thread aborts a running capture (`ATKError("capture cancelled")`).
 
 `analysis.find_uart(sig, rate, b"hello", baud=115200)` returns the start sample of every occurrence
 of the bytes in an 8N1 UART channel (software serial trigger).
+
+## Glitch filter and waveform search
+
+```python
+clean = sig.filtered(5)                                  # without pulses of ≤ 5 samples
+hits  = analysis.find_waveform(sigs, {1: "F", 2: "1"})   # CH02 falls while CH03 is high
+```
+
+Conditions are those of the hardware trigger. Two edge conditions must fall on the same sample;
+with levels only, the hits are where the combination begins.
+
+## Long stream captures
+
+```python
+from atk import protocol as P
+cap  = atk.capture(depth=P.max_depth(20_000_000, 16))    # 1 G samples × 16 channels, 50 s
+sigs = analysis.signals_from_capture(cap)                # block by block: ≈ 2× the raw data (2 GB) in RAM
+```

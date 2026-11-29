@@ -143,7 +143,24 @@ SAMPLE_RATES = {1: 1_000_000, 2: 2_000_000, 3: 4_000_000, 4: 5_000_000, 5: 10_00
                 14: 1_000_000_000}
 MAX_CHANNELS = {1_000_000_000: 8}   # rate → most channels that can be enabled
 RATE_INDEX = {hz: i for i, hz in SAMPLE_RATES.items()}
-STREAM_MAX_RATE = 20_000_000      # above this the device buffers in its 3.5 Gbit memory
+STREAM_MAX_RATE = 20_000_000      # streams on all 16 channels; fewer channels stream faster:
+STREAM_MAX_BITS_S = 320_000_000   # rate × channels up to this streams, above the device buffers
+DEVICE_MEMORY_BITS = 3_500_000_000  # limit of a buffered capture (depth × channels)
+MAX_STREAM_BITS = 16_000_000_000  # host limit of a streamed capture (2 GB of raw data)
+MAX_DEPTH = 2_000_000_000         # edge lists use int32 sample indices
+
+
+def streams(rate: int, channels: int, buffer: bool = False) -> bool:
+    """True if a capture is sent in real time instead of from the device memory."""
+    return not buffer and rate * channels <= STREAM_MAX_BITS_S
+
+
+def max_depth(rate: int, channels: int, buffer: bool = False, rle: bool = False) -> int:
+    """Largest capture (samples per channel)."""
+    if rle:
+        return MAX_DEPTH
+    bits = MAX_STREAM_BITS if streams(rate, channels, buffer) else DEVICE_MEMORY_BITS
+    return min(MAX_DEPTH, bits // channels // 8 * 8)
 
 
 def capture_params_command(depth: int = DEFAULT_DEPTH, trigger_fraction: float = 0.01,
@@ -268,18 +285,36 @@ def is_not_ready(data: bytes) -> bool:
 
 
 def parse_identity(data: bytes) -> dict:
-    """Parse the Phase 3 identity response (0A 81 01 61 ...)."""
-    if len(data) < 8 or data[0] != 0x0A or data[1] != 0x81:
+    """Parse the MCU identity (0A 81 01 61 01 09 02 00 01 …), fields as the vendor app reads them.
+    level: 1 = "Plus" model."""
+    if len(data) < 9 or data[0] != 0x0A or data[1] != 0x81 or data[2] != 0x01:
         return {}
     return {
-        "magic":    data[0],
-        "cmd":      data[1],
-        "status":   data[2],
-        "revision": chr(data[3]) if 32 <= data[3] < 127 else hex(data[3]),
-        "fw_major": data[5],
-        "fw_minor": data[6],
-        "n_ifaces": data[8] if len(data) > 8 else None,
+        "mode": {0x61: "application", 0x62: "bootloader"}.get(data[3], f"unknown 0x{data[3]:02x}"),
+        "mcu_version": data[4] * 10 + data[5],       # 19 = "MFW:19" in the vendor log
+        "hw_version": data[6],
+        "level": data[8],
     }
+
+
+def parse_device_info(data: bytes) -> dict:
+    """Parse the FPGA reply to command 0x10: model name and FPGA version ("FFW:222")."""
+    if len(data) < 2048 or data[0] != 0x0A or data[1] != 0x02:
+        return {}
+    d = from_device(data[:2048])
+    if d[6] != 0x01:
+        return {}
+    return {"fpga_version": d[9] * 100 + d[10],
+            "model": d[13:].split(b"\0", 1)[0].decode("ascii", "replace")}
+
+
+def describe_device(info: dict | None) -> str:
+    """One line for people: "DL16 Plus · MCU 19 · FPGA 222 · HW 2"."""
+    if not info:
+        return ""
+    name = (info.get("model") or "DL16") + (" Plus" if info.get("level") == 1 else "")
+    fpga = f" · FPGA {info['fpga_version']}" if info.get("fpga_version") is not None else ""
+    return f"{name} · MCU {info.get('mcu_version')}{fpga} · HW {info.get('hw_version')}"
 
 
 def parse_capability(data: bytes) -> dict:

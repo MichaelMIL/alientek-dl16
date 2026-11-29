@@ -108,6 +108,8 @@ start of the capture**. `capture_id` defaults to the newest capture.
 | `decode(protocol, …)` | UART (`rx`, `tx`, `baud`, `data_bits`, `parity`, `stop_bits`, `invert`), SPI (`clk`, `mosi`, `miso`, `cs`, `cpol`, `cpha`, `bits`), I²C (`scl`, `sda`); `detail=True` lists every item with time; `all_captures=True` decodes everything in memory |
 | `uart_monitor(channel, baud, duration_s)` | serial monitor: captures continuously for up to 120 s and returns timestamped lines |
 | `read_waveform(capture_id, channels, start_ms, end_ms, width)` | text rendering of the waveform (`‾` high, `_` low, `\|` edge, `#` busy); auto-zooms to activity |
+| `find_waveform(conditions, capture_id, start_ms, end_ms, limit)` | places where all conditions hold, e.g. `{"2": "F", "3": "1"}` |
+| `set_glitch_filter(width_ns, channels)` | ignore pulses up to this width in all views and decodes (0 = off) |
 | `get_edges(channel, capture_id, start_ms, end_ms, limit)` | exact transition times with the interval to the previous edge |
 | `measure(channel, time_ms, capture_id)` | level, pulse width, period, frequency and duty at a point |
 

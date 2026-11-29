@@ -54,8 +54,9 @@ Facts:
   (R rising, F falling, C any edge, 1 high, 0 low; all must hold) and keeps position_percent
   of the capture before it. clear_trigger() returns to free-running captures.
 - PWM outputs: pwm_start(output 0/1, freq_hz, duty_percent) / pwm_stop(output).
-- Up to 20 MHz data streams in real time; faster rates are buffered on the device (max
-  ≈ 218 M samples per channel) so each capture takes longer. rle=True (hardware compression)
+- While rate × channels ≤ 320 MHz (20 MHz × 16, 50 MHz × 6 …) data streams in real time and
+  captures can be long (49 s × 16 channels at 20 MHz); otherwise they are buffered on the device
+  (3.5 G samples over all channels) and take longer. rle=True (hardware compression)
   allows up to 2000 M samples of quiet signals.
 - wait_for_uart(channel, text) is a software serial trigger.
 - Continuous capture at the default settings records ~500 ms out of every ~650 ms.
@@ -219,6 +220,8 @@ def _normalise(body: dict) -> dict:
                           if str(v).upper() != "X"}
     if "trigger_position" in out:
         out["trigger_position"] = min(1.0, max(0.0, float(out["trigger_position"])))
+    if "glitch" in out:
+        out["glitch"] = {str(int(c)): float(ns) for c, ns in (out["glitch"] or {}).items() if float(ns) > 0}
     if "rle" in out:
         out["rle"] = bool(out["rle"])
     if "trigger_timeout" in out:
@@ -414,7 +417,6 @@ async def analyzer_status() -> str:
     number of captures in memory. Also returns the web UI address."""
     st = await status()
     caps = await captures()
-    idt = st.get("identity") or {}
     s = st.get("stats") or {}
     acq = st["settings"]
     rec = acq.get("channels") or []
@@ -422,13 +424,14 @@ async def analyzer_status() -> str:
     pwm_txt = ", ".join(f"PWM{k} {v['freq']:g} Hz {v['duty']:g} %" for k, v in pwm.items() if v) or "off"
     trig = acq.get("trigger") or {}
     lines = [f"State: {st['state']}" + (f" ({st['message']})" if st.get("message") else ""),
-             f"Device: ATK DL16 Plus" + (f", revision {idt.get('revision')}, firmware {idt.get('fw_major')}.{idt.get('fw_minor')}" if idt else ""),
+             "Device: ATK " + (st.get("device") or "DL16 (not connected)"),
              f"Acquisition: {fr(acq['sample_rate'])}, {acq['depth']:,} samples "
              f"= {ft(acq['depth'] / acq['sample_rate'])} per capture, threshold {acq['threshold_v']} V"
              + (", RLE compression on" if acq.get("rle") else ""),
              "Recorded channels: " + (", ".join(f"CH{c + 1:02d}" for c in rec) if rec else "all 16"),
              "Hardware trigger: " + (f"{trigger_text(trig)} · {acq.get('trigger_position', 0.1) * 100:g} % pre-trigger · "
                                      f"waits {acq.get('trigger_timeout', 10):g} s" if trig else "none (free-running)"),
+             "Glitch filter: " + (", ".join(f"CH{int(c) + 1:02d} ≤ {ns:g} ns" for c, ns in (acq.get("glitch") or {}).items()) or "off"),
              f"PWM outputs: {pwm_txt}",
              f"Continuous run: {'ON' if st['continuous'] else 'off'} · recording to disk: {st['recording'] or 'off'}",
              f"Captures in memory: {len(caps)}" + (f" (ids {caps[0]['id']}…{caps[-1]['id']})" if caps else ""),
@@ -447,8 +450,7 @@ async def connect_analyzer(allow_vendor_init: bool = False) -> str:
     await post("/api/connect", {"allow_atk": allow_vendor_init})
     await asyncio.sleep(0.5)
     st = await ensure_ready(90)
-    idt = st.get("identity") or {}
-    return f"Analyzer ready — revision {idt.get('revision')}, firmware {idt.get('fw_major')}.{idt.get('fw_minor')}"
+    return f"Analyzer ready — {st.get('device')}"
 
 
 @mcp.tool()
@@ -485,7 +487,8 @@ async def configure_acquisition(sample_rate_mhz: float | None = None, duration_m
                                 rle: bool | None = None) -> str:
     """Set the acquisition for subsequent captures. sample_rate_mhz: one of 1, 2, 4, 5, 10, 20,
     25, 40, 50, 100, 200, 250, 500, 1000 (1000 needs ≤ 8 channels). duration_ms: capture length
-    (depth = rate × duration; max ≈ 218 M samples per channel). threshold_v: input threshold,
+    (depth = rate × duration; while rate × channels ≤ 320 MHz data streams: up to 49 s on 16 channels at
+    20 MHz, more with fewer; otherwise 3.5 G samples over all channels). threshold_v: input threshold,
     −5 … +5 V (1.6 V suits 3.3 V logic). channels: channels to record (1-16; [] = all) — the
     device sends only these, so fewer channels = less data; 1000 MHz needs ≤ 8.
     rle: hardware compression — up to 2000 M samples of quiet signals (e.g. 100 s at 20 MHz);
@@ -499,18 +502,13 @@ async def configure_acquisition(sample_rate_mhz: float | None = None, duration_m
                         f"{', '.join(f'{r / 1e6:g}' for r in allowed)}")
     dur = duration_ms if duration_ms is not None else st["depth"] / st["sample_rate"] * 1e3
     depth = max(8, int(round(rate * dur / 1e3)))
-    if rle and depth > 2_000_000_000:
-        raise ToolError(f"{dur:g} ms at {rate / 1e6:g} MHz exceeds the RLE limit (2000 M samples/channel)")
-    if not rle and depth * NCH > 3_500_000_000:
-        raise ToolError(f"{dur:g} ms at {rate / 1e6:g} MHz exceeds the device buffer (≈218 M samples/channel) — "
-                        "rle=True allows more for quiet signals")
     body = {"sample_rate": rate, "depth": depth, "rle": rle}
     if threshold_v is not None:
         body["threshold_v"] = threshold_v
     if channels is not None:
         body["channels"] = [ch_ok(c) for c in channels]
     new = (await apply_settings(body))["settings"]
-    note = " (buffered on the device — captures take longer)" if rate > 20_000_000 else ""
+    note = " (buffered on the device — captures take longer)" if rate * (len(new.get("channels") or []) or NCH) > 320_000_000 else ""
     rec = new.get("channels") or []
     chs = ", ".join(f"CH{c + 1:02d}" for c in rec) if rec else "all 16 channels"
     return (f"Acquisition: {fr(new['sample_rate'])}, {new['depth']:,} samples per channel = "
@@ -651,6 +649,45 @@ async def wait_for_activity(channels: list[int] | None = None, timeout_s: float 
         await apply_settings(restore)
         await settle(restore)
     return "Triggered (software: first capture with activity).\n" + await capture_summary(meta, channels)
+
+
+@mcp.tool()
+async def set_glitch_filter(width_ns: float, channels: list[int] | None = None) -> str:
+    """Glitch filter: ignore pulses up to width_ns on `channels` (1-16; all if empty) in every
+    view, measurement, decode and export — also for captures already in memory. 0 turns it off
+    for those channels. Recordings on disk keep the original data."""
+    if not 0 <= width_ns <= 1e9:
+        raise ToolError("width_ns must be 0 … 1e9")
+    cur = dict((await status())["settings"].get("glitch") or {})
+    for c in chans_or_all(channels):
+        cur[str(c)] = width_ns
+    new = (await apply_settings({"glitch": cur}))["settings"]["glitch"]
+    return "Glitch filter: " + (", ".join(f"CH{int(c) + 1:02d} ≤ {ns:g} ns" for c, ns in sorted(new.items(), key=lambda x: int(x[0]))) or "off")
+
+
+@mcp.tool()
+async def find_waveform(conditions: dict[str, str], capture_id: int | None = None, start_ms: float = 0,
+                        end_ms: float | None = None, limit: int = 50) -> str:
+    """Search a capture for places where all conditions hold at once. conditions: {channel (1-16):
+    R rising | F falling | C any edge | 1 high | 0 low}, e.g. {"2": "F", "3": "1"}. Two edge
+    conditions must fall on the same sample. With levels only: where the combination begins."""
+    cond = {}
+    for k, v in conditions.items():
+        v = str(v).upper().strip()
+        if v not in ("R", "F", "C", "1", "0"):
+            raise ToolError(f"condition for channel {k} must be R, F, C, 1 or 0 (got {v!r})")
+        cond[str(ch_ok(int(k)))] = v
+    if not cond:
+        raise ToolError("give at least one condition")
+    meta = await resolve_capture(capture_id)
+    rate = rate_of(meta)
+    limit = max(1, min(1000, limit))
+    r = await get(f"/api/captures/{meta['id']}/find", cond=json.dumps(cond), start=int(start_ms * rate / 1e3),
+                  end=int((meta["dur"] * 1e3 if end_ms is None else end_ms) * rate / 1e3), limit=limit)
+    head = f"{trigger_text(cond)}: {r['total']} matches in capture id {meta['id']}"
+    if r["total"] > limit:
+        head += f" (first {limit})"
+    return "\n".join([head] + [f"  {t / rate * 1e3:.6f} ms" for t in r["hits"]])
 
 
 @mcp.tool()

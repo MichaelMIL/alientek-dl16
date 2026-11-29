@@ -160,7 +160,7 @@
     <div class="col" style="flex:1.2">
 <pre><span class="a">→</span> CMD_PROBE   0a 81 0b             <span class="c">510 B</span>
 <span class="g">←</span> ff ff ff …                       <span class="c">not ready, ask again</span>
-<span class="g">←</span> 0a 81 01 61 01 09 02 00          <span class="c">rev 'a', firmware 9.2</span>
+<span class="g">←</span> 0a 81 01 61 01 09 02 00          <span class="c">mode 'a', MCU 19, HW 2, Plus</span>
 <span class="a">→</span> CMD_CFG_0 / CMD_CFG_1  0a 87 0x 0b
 <span class="g">←</span> 0a 87 01 NN                      <span class="c">ack + session counter</span>
 <span class="a">→</span> CMD_FPGA    <span class="o">2048 B</span>, type 0x10
@@ -413,7 +413,7 @@ print(<span class="g">""</span>.join(a[<span class="g">"text"</span>] <span clas
     <div class="col" style="flex:1.15;gap:18px">
 <pre style="font-size:16px;line-height:1.5"><span class="a">AI assistant</span>  <span class="c">Claude Code, Claude Desktop, …</span>
    │  MCP (stdio)
-<span class="o">mcp_server/</span>    <span class="c">25 tools</span>
+<span class="o">mcp_server/</span>    <span class="c">27 tools</span>
    │  HTTP
 <span class="g">webapp/</span> ──► browser  <span class="c">sees every capture live</span>
    │  USB

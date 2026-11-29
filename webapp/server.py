@@ -30,7 +30,7 @@ from atk import driver as D
 from atk import analysis as A
 from atk import protocol as P
 from atk.recordings import (Cap, save_capture, load_capture_file, load_capture_rate, load_capture_enabled,
-                            load_capture_truncated,
+                            load_capture_truncated, filter_signals,
                             list_recordings, REC_DIR, RATE, DEFAULT_NAMES)
 
 HERE = os.path.dirname(os.path.abspath(__file__))          # webapp/
@@ -51,6 +51,7 @@ class Store:
         self.caps: "collections.OrderedDict[int, Cap]" = collections.OrderedDict()
         self.next_id = 1
         self.max_caps = max_caps
+        self.glitch: dict = {}
         self.decode_cache: "collections.OrderedDict[tuple, list]" = collections.OrderedDict()
 
     def add(self, t, signals, seq, gap_ms=None, session=None, rate=RATE, enabled=None,
@@ -58,12 +59,13 @@ class Store:
         with self.lock:
             cap = Cap(self.next_id, t, signals, seq, gap_ms, session, rate, enabled, truncated)
             self.next_id += 1
+            cap.set_glitch(self.glitch)
             self.caps[cap.id] = cap
             dropped = []
-            total = sum(s.nedges for c in self.caps.values() for s in c.signals)
+            total = sum(s.nedges for c in self.caps.values() for s in c.raw)
             while len(self.caps) > self.max_caps or (total > MAX_EDGES and len(self.caps) > 1):
                 cid, old = self.caps.popitem(last=False)
-                total -= sum(s.nedges for s in old.signals)
+                total -= sum(s.nedges for s in old.raw)
                 dropped.append(cid)
             return cap, dropped
 
@@ -81,6 +83,13 @@ class Store:
     def clear(self):
         with self.lock:
             self.caps.clear()
+            self.decode_cache.clear()
+
+    def set_glitch(self, glitch: dict):
+        with self.lock:
+            self.glitch = dict(glitch)
+            for c in self.caps.values():
+                c.set_glitch(glitch)
             self.decode_cache.clear()
 
     def decode(self, cap: Cap, decoders: list[dict]) -> list[dict]:
@@ -120,7 +129,7 @@ class Worker(threading.Thread):
                          "urbs": 32, "sample_rate": D.SAMPLE_RATE, "depth": D.DEPTH,
                          "threshold_v": P.DEFAULT_THRESHOLD_V,
                          "trigger": {}, "trigger_position": 0.1, "trigger_timeout": 10.0,
-                         "channels": [], "rle": False,
+                         "channels": [], "rle": False, "glitch": {},
                          "keep_uart": {"ch": 1, "baud": 115200, "data": ""}, "pwm": {"0": None, "1": None}}
         self.stats = {"captures": 0, "skipped": 0, "errors": 0, "cycle_s": None,
                       "coverage": None, "run_start": None, "run_captures": 0}
@@ -133,6 +142,7 @@ class Worker(threading.Thread):
 
     def status(self) -> dict:
         return {"state": self.state, "message": self.message, "identity": self.identity,
+                "device": P.describe_device(self.identity),
                 "continuous": self.continuous, "recording": self.recording,
                 "rec_count": self.rec_count, "settings": self.settings, "stats": self.stats,
                 "rate": self.settings["sample_rate"], "depth": self.settings["depth"],
@@ -203,9 +213,14 @@ class Worker(threading.Thread):
                 self.srv.log(f"settings rejected: {e}", "error")
                 self._push_status()
                 return
+            new_glitch = "glitch" in kw and kw["glitch"] != self.settings["glitch"]
             for k, v in kw.items():
                 if k in self.settings:
                     self.settings[k] = v
+            if new_glitch:
+                self.srv.store.set_glitch(kw["glitch"])
+                self.srv.publish({"type": "reload", "keep": True,
+                                  "captures": [c.meta() for c in self.srv.store.all()]})
             if self.dev:
                 self.dev.depth = int(self.settings["depth"])
                 self.dev.sample_rate = int(self.settings["sample_rate"])
@@ -254,6 +269,10 @@ class Worker(threading.Thread):
         kw = dict(kw)
         if "rle" in kw:
             kw["rle"] = bool(kw["rle"])
+        if "glitch" in kw:
+            kw["glitch"] = {str(int(c)): float(ns) for c, ns in (kw["glitch"] or {}).items() if float(ns) > 0}
+            if any(not 0 <= int(c) < D.NCH or not ns <= 1e9 for c, ns in kw["glitch"].items()):
+                raise ValueError("glitch filter: channels 0 … 15, width up to 1e9 ns")
         if "keep" in kw and kw["keep"] not in ("all", "activity", "uart"):
             raise ValueError(f"unknown keep mode {kw['keep']!r}")
         if "keep_uart" in kw:
@@ -291,14 +310,15 @@ class Worker(threading.Thread):
                 raise ValueError("channels must be 0 … 15")
             kw["channels"] = [] if len(ch) == D.NCH else ch
         new = {**cur, **kw}
-        if new["rle"] and new["depth"] > D.MAX_RLE_DEPTH:
-            raise ValueError(f"depth too large (RLE: max {D.MAX_RLE_DEPTH / 1e6:g} M samples per channel)")
-        if not new["rle"] and new["depth"] * D.NCH > 3_500_000_000:
-            raise ValueError("depth too large (max ≈ 218 M samples per channel without RLE)")
-        rate = new["sample_rate"]
+        rate, nch = new["sample_rate"], len(new["channels"] or []) or D.NCH
+        pre = bool(new["trigger"]) and new["trigger_position"] > 0          # needs the device buffer
+        limit = P.max_depth(rate, nch, pre, new["rle"])
+        if new["depth"] > limit:
+            raise ValueError(f"capture too long: max {limit / 1e6:,.0f} M samples = {limit / rate:.4g} s at "
+                             f"{rate / 1e6:g} MHz with {nch} channels{' and a pre-trigger' if pre else ''}"
+                             + ("" if new["rle"] else " (RLE allows more for quiet signals)"))
         if rate in P.MAX_CHANNELS:
-            n = len(new["channels"] or []) or D.NCH
-            if n > P.MAX_CHANNELS[rate]:
+            if nch > P.MAX_CHANNELS[rate]:
                 raise ValueError(f"{rate / 1e6:g} MHz needs ≤ {P.MAX_CHANNELS[rate]} recorded channels")
         return kw
 
@@ -325,8 +345,7 @@ class Worker(threading.Thread):
             dev.init(allow_atk=allow_atk)
             self.dev, self.identity = dev, dev.identity
             self._set("ready", "connected")
-            self.srv.log(f"analyzer ready (rev {dev.identity['revision']}, "
-                         f"fw {dev.identity['fw_major']}.{dev.identity['fw_minor']})")
+            self.srv.log(f"analyzer ready ({P.describe_device(dev.identity)})")
         except Exception as e:
             self.dev = None
             self._set("error", str(e))
@@ -384,10 +403,11 @@ class Worker(threading.Thread):
 
         # software trigger / keep filter
         chans = self.settings["keep_channels"] or list(range(D.NCH))
-        active = any(sigs[int(ch)].nedges for ch in chans)
+        seen = filter_signals(sigs, st["glitch"], c.rate)
+        active = any(seen[int(ch)].nedges for ch in chans)
         if self.settings["keep"] == "uart":
             u = self.settings["keep_uart"]
-            active = not u["data"] or bool(A.find_uart(sigs[u["ch"]], c.rate, bytes.fromhex(u["data"]), u["baud"]))
+            active = not u["data"] or bool(A.find_uart(seen[u["ch"]], c.rate, bytes.fromhex(u["data"]), u["baud"]))
         if self.settings["keep"] != "all" and not active:
             self.stats["skipped"] += 1
             self.srv.publish({"type": "skipped", "seq": self.seq, "stats": self.stats})
@@ -471,6 +491,7 @@ class Server:
         r.add_post(r"/api/captures/{id:\d+}/decode", self.h_decode)
         r.add_get(r"/api/captures/{id:\d+}/stats", self.h_stats)
         r.add_get(r"/api/captures/{id:\d+}/edges", self.h_edges)
+        r.add_get(r"/api/captures/{id:\d+}/find", self.h_find)
         r.add_post("/api/export", self.h_export)
         r.add_get("/api/recordings", self.h_recordings)
         r.add_post("/api/recordings/load", self.h_rec_load)
@@ -577,6 +598,21 @@ class Server:
         end = int(float(q.get("end", s.n)))
         limit = max(1, min(100_000, int(q.get("limit", 2000))))
         return web.json_response({"id": cap.id, "rate": cap.rate, **s.edges_between(start, end, limit)})
+
+    async def h_find(self, req):
+        """Waveform search: ?cond={"1":"F","0":"1"}&start=&end=&limit="""
+        cap = self.store.get(int(req.match_info["id"]))
+        q = req.query
+        try:
+            cond = {int(c): v for c, v in json.loads(q["cond"]).items()}
+            start = max(0, int(float(q.get("start", 0))))
+            end = min(cap.signals[0].n, int(float(q.get("end", cap.signals[0].n))))
+            limit = max(1, min(100_000, int(q.get("limit", 5000))))
+            hits = await self.run_blocking(A.find_waveform, cap.signals, cond, start, end)
+        except (ValueError, KeyError, AttributeError, TypeError) as e:
+            raise web.HTTPBadRequest(text=f"bad search: {e}")
+        return web.json_response({"id": cap.id, "rate": cap.rate, "total": int(len(hits)),
+                                  "hits": hits[:limit].tolist()})
 
     async def h_decode(self, req):
         cap = self.store.get(int(req.match_info["id"]))

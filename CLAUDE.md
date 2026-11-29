@@ -23,7 +23,7 @@ Reverse-engineer the USB protocol and write a Python driver that boots and captu
 |------|---------|
 | `atk/` | **Python library** (deps: numpy, libusb1): `protocol.py` (command payloads, parsers), `driver.py` (`ATK`: init/boot/capture, fast re-arm ≈0.65 s), `analysis.py` (edge lists, stats, UART/SPI/I2C, .sr/.vcd/.csv), `recordings.py` (on-disk format), `record.py` (CLI `python3 -m atk.record`) |
 | `webapp/` | **Web viewer**: `server.py` (aiohttp backend, owns the device) + `static/` front end. Run `python3 -m webapp` → http://127.0.0.1:8080 |
-| `mcp_server/` + `.mcp.json` | **MCP server** (25 tools), `python3 -m mcp_server`; talks to webapp over HTTP and auto-starts it |
+| `mcp_server/` + `.mcp.json` | **MCP server** (27 tools), `python3 -m mcp_server`; talks to webapp over HTTP and auto-starts it |
 | `data/` | `recordings/` (sessions; clean reference `20261128-175432`), `usb_captures/` (only `*.analyzer.pcapng` tracked — raw traces contain keyboard traffic), `samples/`, `raw/` (big local dumps, gitignored), `exports/` (gitignored) |
 | `docs/` | Documentation + presentation + images; `docs/tools/` regenerates images. Keep in sync with code |
 | `firmware/esp_hello/` | MicroPython test signal for the D1 mini (`d1mini_backup.bin` here is gitignored — may hold Wi-Fi creds) |
@@ -38,7 +38,7 @@ See `docs/protocol.md` for full detail.
 Phase 1  USB Enumeration       Control EP0    GET_DESCRIPTOR × 7, SET_CONFIGURATION 1
 Phase 2  Device Probe          BULK EP0x02    CMD_PROBE (0a 81 0b 00..., 510B) → 12× 0xFF responses
 Phase 3  Identity              BULK EP0x81    Device returns: 0a 81 01 61 01 09 02 00...
-                                              Revision='a', FW=9.2, static across sessions
+                                              mode 'a' (app), MCU 19, HW 2, Plus; static
 Phase 4  Channel Config        BULK EP0x02    CMD_CFG_0 (0a 87 00 0b) + CMD_CFG_1 (0a 87 01 0b)
                                               → 2 response packets, then 100ms timeout
 Phase 5  FPGA Config           BULK EP0x02    2048B upload → capability response (0a 02 10 02 36...)
@@ -54,7 +54,7 @@ Phase 6  Capture Params        BULK EP0x02    CMD_PARAM_EF + CMD_PARAM_C9 (fire-
 - 510-byte command format: `[0x0A] [class] [channel/sub] [0x0B] [00 00 00 00]`
   - class 0x81 = device-level, 0x87 = channel-level
 - 2048-byte command format: `8×00 · 0a · [type, len+1, payload] · 0b · gCRC32 (LE)`, zero-padded to 2048 B and word-interleaved (word 4i+k → offset 0x200·k+2i). gCRC32 = zlib table, init 0, result inverted. Build with `fpga_command()` / decode with `parse_fpga_command()` in atk/protocol.py (docs/protocol.md §3.2)
-  - type 0x10 = FPGA config, 0x11 = params (flags/threshold/rate idx/depth/trigger pos), 0x12 = simple trigger, 0x13 = stage trigger, 0x14 = serial trigger, 0x15 = stop, 0x17 = PWM, 0x18 = re-arm
+  - type 0x10 = FPGA config, 0x11 = params (flags/threshold/rate idx/depth/trigger pos), 0x12 = simple trigger, 0x13 = stage trigger, 0x14 = serial trigger, 0x15 = stop, 0x17 = PWM, 0x18 = exit (full re-arm)
   - FPGA commands sent outside the capture sequence (e.g. PWM) need CMD_CFG_1 + 100 ms first, or the device ignores them
 - FPGA registers at `0xF4xxxx` with 0x200-byte spacing
 
@@ -75,6 +75,7 @@ Keep these docs updated when the protocol understanding or the tools change.
 - [x] Serial (0x14) / stage (0x13) triggers, roll mode: DL32-only, not available on the DL16 Plus (docs/protocol.md §3.3.1)
 - [x] RLE decoded, `capture(rle=True)` (docs/protocol.md §7.4)
 - [x] RLE + software serial trigger (UART) in library, web app, MCP
+- [x] Long streams (rate × ch ≤ 320 MS/s), glitch filter, waveform search
 - [ ] RLE channel alignment after memory-full — see `TODO.md`
 
 ## Notes

@@ -204,6 +204,7 @@ input[type=color].sw::-moz-color-swatch { border: 0; border-radius: 4px; }
 .vb-title .muted { font-weight: 400; }
 .vb-tools { display: flex; gap: 6px; align-items: center; }
 .search { display: flex; gap: 4px; align-items: center; }
+.search select { padding: 2px 4px; font-size: 12px; width: auto; }
 .search input { width: 190px; padding: 3px 8px; font-size: 12px; }
 #searchInfo { font: 11px var(--mono); color: var(--muted); min-width: 40px; }
 
@@ -309,3 +310,4 @@ input[type=color].sw::-moz-color-swatch { border: 0; border-radius: 4px; }
 @media (max-width: 1100px) {
   .fixed, .runstats { display: none; }
 }
+.search input.bad { border-color: var(--err); }

@@ -146,8 +146,10 @@ function connectWS() {
       case "skipped": renderStats(m.stats); break;
       case "cleared": S.caps = []; S.capId = null; S.cap = null; S.cache = null; renderCaps(); showEmpty(); break;
       case "reload":
+        const keepId = S.capId;
         S.caps = m.captures; S.ov = {}; S.capId = null; renderCaps();
-        if (S.caps.length) selectCapture(S.caps[0].id);
+        if (m.keep && S.caps.some((c) => c.id === keepId)) selectCapture(keepId);
+        else if (S.caps.length) selectCapture(S.caps[0].id);
         break;
     }
   };
@@ -163,11 +165,11 @@ function setStatus(st) {
   const s = S.status;
   const pill = $("#devPill");
   pill.dataset.s = s.state;
-  const id = s.identity ? ` · rev ${s.identity.revision} fw ${s.identity.fw_major}.${s.identity.fw_minor}` : "";
+  const id = s.device ? ` · ${s.device.split(" · ")[0]}` : "";     // versions are in the tooltip
   const label = { ready: "ready", capturing: "capturing", connecting: "connecting…", disconnected: "disconnected",
     error: "error", offline: "server offline" }[s.state] || s.state;
   $("#devText").textContent = label + (s.state === "ready" || s.state === "capturing" ? id : "");
-  pill.title = s.message || "";
+  pill.title = [s.device, s.message].filter(Boolean).join("\n");
   const busy = s.state === "connecting" || s.state === "offline";
   $("#btnCapture").disabled = busy || s.continuous;
   S.single = s.state === "capturing" && !s.continuous;      // a long single capture can be cancelled
@@ -480,6 +482,7 @@ $("#annFilter").oninput = renderAnnTable;
 function runSearch(jump = true) {
   const q = $("#search").value;
   S.search = { q, hits: [], idx: -1 };
+  if ($("#searchMode").value === "wave") { runWaveSearch(q, jump); return; }
   if (q) {
     for (const [row, list] of Object.entries(S.annByRow)) {
       const toks = list.map((a) => a.text === "\\n" ? "\n" : a.text === "\\r" ? "\r" : a.text === "\\t" ? "\t" : a.text.length === 1 ? a.text : a.text + " ");
@@ -497,15 +500,48 @@ function runSearch(jump = true) {
   if (jump && S.search.hits.length) searchStep(0, true);
   requestDraw();
 }
+// waveform search, e.g. "CH02=F CH01=1" (R F C edges, 1 0 levels); between the cursors if both are set
+function parseWaveQuery(q) {
+  const cond = {};
+  for (const t of q.trim().split(/[\s,&]+/).filter(Boolean)) {
+    const m = t.match(/^(.+?)[=:]([RFC10])$/i);
+    if (!m) return null;
+    let c = UI.names.findIndex((n) => n.toLowerCase() === m[1].toLowerCase());
+    if (c < 0) { const k = m[1].match(/^(?:ch)?0*(\d+)$/i); c = k ? +k[1] - 1 : -1; }
+    if (c < 0 || c >= NCH) return null;
+    cond[c] = m[2].toUpperCase();
+  }
+  return Object.keys(cond).length ? cond : null;
+}
+let waveSearchNo = 0;
+async function runWaveSearch(q, jump) {
+  const no = ++waveSearchNo, id = S.capId, cond = parseWaveQuery(q);
+  $("#search").classList.toggle("bad", !!q.trim() && !cond);
+  $("#searchInfo").textContent = "";
+  if (!cond || !S.cap) { requestDraw(); return; }
+  const { a, b } = S.cursors, rng = a != null && b != null ? [Math.min(a, b), Math.max(a, b) + 1] : [0, S.n];
+  try {
+    const r = await api(`/api/captures/${id}/find?cond=${encodeURIComponent(JSON.stringify(cond))}&start=${Math.floor(rng[0])}&end=${Math.ceil(rng[1])}`);
+    if (no !== waveSearchNo || id !== S.capId) return;
+    S.search = { q, hits: r.hits.map((s) => ({ wave: true, s, e: s })), idx: -1, total: r.total };
+    $("#searchInfo").textContent = `0/${r.total}`;
+    if (jump && r.hits.length) searchStep(0, true);
+    requestDraw();
+  } catch (e) { toast(e.message, "error"); }
+}
 function bsearch(arr, v) { let lo = 0, hi = arr.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (arr[m] <= v) lo = m; else hi = m - 1; } return lo; }
 function searchStep(d, abs = false) {
   const h = S.search.hits; if (!h.length) return;
   S.search.idx = abs ? d : (S.search.idx + d + h.length) % h.length;
   const x = h[S.search.idx];
-  $("#searchInfo").textContent = `${S.search.idx + 1}/${h.length}`;
-  zoomTo(x.s, x.e, 3);
+  $("#searchInfo").textContent = `${S.search.idx + 1}/${S.search.total > h.length ? `${h.length} of ${S.search.total}` : h.length}`;
+  if (x.wave) { const w = S.V.end - S.V.start; setView(x.s - w / 2, x.s + w / 2); requestDraw(); } else zoomTo(x.s, x.e, 3);
 }
 $("#search").addEventListener("input", () => runSearch(true));
+$("#searchMode").onchange = () => {
+  $("#search").placeholder = $("#searchMode").value === "wave" ? "e.g. CH02=F CH01=1 (R F C 1 0)" : "Search decoded data…";
+  $("#search").classList.remove("bad"); waveSearchNo++; runSearch(true);
+};
 $("#search").addEventListener("keydown", (e) => { if (e.key === "Enter") searchStep(e.shiftKey ? -1 : 1); if (e.key === "Escape") e.target.blur(); });
 $("#searchNext").onclick = () => searchStep(1);
 $("#searchPrev").onclick = () => searchStep(-1);
@@ -684,7 +720,15 @@ function draw() {
   }
   // search hits
   for (let i = 0; i < S.search.hits.length; i++) {
-    const h = S.search.hits[i], r = rows.find((q) => q.row === h.row);
+    const h = S.search.hits[i];
+    if (h.wave) {
+      const x = Math.round(xOf(h.s)) + .5;
+      if (x < x0 || x > x1) continue;
+      ctx.strokeStyle = i === S.search.idx ? TH.warn : TH.accent; ctx.globalAlpha = i === S.search.idx ? 1 : .45;
+      ctx.beginPath(); ctx.moveTo(x, RULER); ctx.lineTo(x, H); ctx.stroke(); ctx.globalAlpha = 1;
+      continue;
+    }
+    const r = rows.find((q) => q.row === h.row);
     if (!r) continue;
     const xa = xOf(h.s), xb = xOf(h.e);
     if (xb < x0 || xa > x1) continue;
@@ -852,7 +896,7 @@ async function fetchWave() {
   try {
     const r = await api(`/api/captures/${id}/wave?start=${Math.floor(start)}&end=${Math.ceil(end)}&px=${px}`, { signal: waveCtl.signal });
     if (id !== S.capId) return;
-    S.cache = { ...r, full: start <= 0 && end >= S.n && px >= plotW() * (end - start) / span * 0.8 };
+    S.cache = { ...r, full: start <= 0 && end >= S.n && Object.values(r.ch).every((d) => d.e) };   // exact edges of everything
     requestDraw();
   } catch (e) { if (e.name !== "AbortError") { console.warn(e); } }
 }
@@ -1166,6 +1210,7 @@ function syncSettingsForm() {
     $("#setDurMs").value = +(st.depth / st.sample_rate * 1000).toPrecision(6);
     $("#setThr").value = st.threshold_v;
     $("#setRle").checked = !!st.rle;
+    $("#setGlitch").value = Object.entries(st.glitch || {}).map(([c, ns]) => `${+c + 1}:${ns}`).join(", ");
   }
 }
 // UART match bytes: stored as hex; shown as text when printable, else as 0x…
@@ -1182,10 +1227,16 @@ function pushSettings() {
   const ch = $("#setKeepCh").value.split(/[ ,]+/).map((x) => parseInt(x) - 1).filter((x) => x >= 0 && x < NCH);
   const rate = +$("#setRate").value || 20e6;
   const ms = Math.max(0.01, +$("#setDurMs").value || 500);
+  const glitch = {};
+  for (const t of $("#setGlitch").value.split(/[\s,]+/).filter(Boolean)) {
+    const m = t.match(/^(\d+):([\d.]+)$/);
+    if (!m || +m[1] < 1 || +m[1] > NCH) { toast(`glitch filter: "${t}" is not channel:ns`, "error"); return; }
+    glitch[m[1] - 1] = +m[2];
+  }
   const rec = $("#setRecVisible").checked ? [...Array(NCH).keys()].filter((c) => !UI.hidden[c]) : [];
   post("/api/settings", { sample_rate: rate, depth: Math.round(rate * ms / 1000), threshold_v: +$("#setThr").value,
     trigger_position: (+$("#setTrigPos").value || 0) / 100, trigger_timeout: +$("#setTrigWait").value || 10,
-    channels: rec, rle: $("#setRle").checked,
+    channels: rec, rle: $("#setRle").checked, glitch,
     keep_uart: { ch: (+$("#setUartCh").value || 2) - 1, baud: +$("#setUartBaud").value || 115200, data: inputToHex($("#setUartData").value) },
     rearm: $("#setRearm").value, keep: $("#setKeep").value, keep_channels: ch,
     stop_on_activity: $("#setStopAct").checked, stop_after: +$("#setStopAfter").value || 0,
@@ -1196,7 +1247,7 @@ for (const ch of [0, 1]) {
   $(`#pwm${ch}Stop`).onclick = () => post("/api/pwm", { channel: ch, stop: true }).catch((e) => toast(e.message, "error"));
 }
 $("#trigClear").onclick = () => post("/api/settings", { trigger: {} });
-for (const id of ["setRle", "setUartCh", "setUartBaud", "setUartData", "setTrigPos", "setTrigWait", "setRecVisible", "setRate", "setDurMs", "setThr", "setRearm", "setKeep", "setKeepCh", "setStopAct", "setStopAfter", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
+for (const id of ["setRle", "setGlitch", "setUartCh", "setUartBaud", "setUartData", "setTrigPos", "setTrigWait", "setRecVisible", "setRate", "setDurMs", "setThr", "setRearm", "setKeep", "setKeepCh", "setStopAct", "setStopAfter", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
 $("#acqInfo").onclick = () => $("#btnSettings").click();
 $("#btnSettings").onclick = () => {
   syncSettingsForm();

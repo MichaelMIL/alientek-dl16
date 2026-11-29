@@ -70,9 +70,6 @@ def frame_type(raw_frame: bytes) -> int:
     return raw_frame[0] | raw_frame[1] << 8
 
 
-MAX_RLE_DEPTH = 2_000_000_000          # edge lists use int32 sample indices
-
-
 def channel_payloads(raw: bytes) -> list[list[np.ndarray]]:
     """Payload pieces of the data frames, per channel."""
     w = frames_words(raw)
@@ -273,7 +270,8 @@ class ATK:
         if not ident:
             raise ATKError("no identity response (FPGA not initialised?)")
         self.identity = ident
-        self._v(f"    identity rev={ident['revision']} fw={ident['fw_major']}.{ident['fw_minor']}")
+        if ident["mode"] != "application":
+            raise ATKError(f"device is in {ident['mode']} mode — replug it")
 
         self._write(P.CMD_CFG_0, "CFG_0")
         self._write(P.CMD_CFG_1, "CFG_1")
@@ -282,6 +280,8 @@ class ATK:
         self._write(P.CMD_FPGA, "FPGA")
         cap, tail = None, []
         for d in self._drain(2048, 200, quiet=2, limit=12):
+            if "fpga_version" not in self.identity:
+                self.identity.update(P.parse_device_info(d))
             if cap is None:
                 cap = P.parse_capability(d)
             else:
@@ -289,6 +289,7 @@ class ATK:
         if cap is None:
             raise ATKError("no capability response to CMD_FPGA")
         pre_armed = len(tail) > 5
+        self._v(f"    {P.describe_device(self.identity)}")
         self._v(f"    capability ok, pre_armed={pre_armed}")
 
         if pre_armed:
@@ -371,8 +372,10 @@ class ATK:
         depth: samples per channel (default self.depth = 10 M); rounded up to a multiple of 8.
         sample_rate: Hz, one of atk.protocol.SAMPLE_RATES (1 MHz … 1 GHz; default 20 MHz;
                1 GHz needs ≤ 8 channels).
-               Up to 20 MHz the data streams in real time; above, the device buffers it in
-               its 3.5 Gbit memory (max ≈ 218 M samples per channel) and transfers after.
+               While rate × channels ≤ 320 MHz the data streams in real time (20 MHz × 16,
+               50 MHz × 6, …) and captures can be long (16 channels: 1 G samples); otherwise
+               the device buffers it in its 3.5 Gbit memory and transfers after.
+               See atk.protocol.max_depth().
         threshold_v: input threshold in volts (−5 … +5, default 1.6).
         trigger: hardware trigger, {channel (0-based): 'R' rising | 'F' falling | 'C' any edge |
                '1' high | '0' low}; all conditions must hold at once. None = start immediately.
@@ -392,16 +395,18 @@ class ATK:
         depth = -(-int(depth or self.depth) // 8) * 8
         rate = int(sample_rate or self.sample_rate)
         thr = self.threshold_v if threshold_v is None else threshold_v
-        if rle and depth > MAX_RLE_DEPTH:
-            raise ATKError(f"RLE depth is limited to {MAX_RLE_DEPTH:,} samples")
-        if not rle and rate > P.STREAM_MAX_RATE and depth * NCH > 3_500_000_000:
-            raise ATKError("depth exceeds the device buffer (≈218 M samples/channel above 20 MHz)")
         enabled = tuple(sorted(set(range(NCH)) if channels is None else {int(c) for c in channels}))
         if not enabled or not all(0 <= c < NCH for c in enabled):
             raise ATKError("channels must be a non-empty set of 0 … 15")
         if len(enabled) > P.MAX_CHANNELS.get(rate, NCH):
             raise ATKError(f"{rate / 1e6:g} MHz supports at most {P.MAX_CHANNELS[rate]} channels "
                            f"({len(enabled)} enabled)")
+        if buffer is None:
+            buffer = rle or (bool(trigger) and trigger_position > 0)
+        limit = P.max_depth(rate, len(enabled), buffer, rle)
+        if depth > limit:
+            raise ATKError(f"depth {depth:,} exceeds the limit of {limit:,} samples per channel for "
+                           f"this rate, channel count and mode")
         expected = data_frames(depth, len(enabled))
         if timeout is None:   # acquisition time + USB transfer (~30 MB/s, ~2 bytes per sample)
             timeout = 3.0 + 1.5 * (depth / rate + depth * 2 / 30e6) + (trigger_timeout if trigger else 0)
@@ -415,8 +420,6 @@ class ATK:
             self._drain(512, dm, quiet=1)
         if not 0 <= trigger_position <= 1:
             raise ATKError("trigger_position must be between 0 and 1")
-        if buffer is None:
-            buffer = rle or (bool(trigger) and trigger_position > 0)
         default = (depth == DEPTH and rate == SAMPLE_RATE and thr == P.DEFAULT_THRESHOLD_V
                    and trigger_position == 0.01 and not buffer and not rle)
         self._write(P.CMD_SAMPLE_RATE if default else

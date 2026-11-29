@@ -98,7 +98,7 @@ The boot conversation fell into clear phases:
 
 ```
 CMD_PROBE      0a 81 0b 00 …   (510 B)  → 0xFF × 512 while not ready, then identity
-identity       0a 81 01 61 01 09 02 00          revision 'a', firmware 9.2
+identity       0a 81 01 61 01 09 02 00          mode 'a', MCU 19, HW 2, Plus (first read as "rev a, fw 9.2")
 CMD_CFG_0/1    0a 87 00 0b / 0a 87 01 0b        → 2 acks: 0a 87 01 NN
 CMD_FPGA       2048-byte command, type 0x10     → capability 0a 02 10 02 36 …
 CMD_PARAM_EF / CMD_PARAM_C9   2048 B, type 0x17 (no response)

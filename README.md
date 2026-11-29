@@ -14,8 +14,10 @@ logic analyzer, plus a browser-based analyzer app built on it.
 ## What works
 
 * **Capture** at **1 MS/s – 1 GS/s** (500 MS/s on all 16 channels, 1 GS/s on 8) with no frame
-  loss — straight from Python over libusb. Sample rate, capture length (up to ≈218 M samples
-  per channel), input threshold and recorded channels are configurable.
+  loss — straight from Python over libusb. Sample rate, capture length (streams up to
+  1 G samples × 16 channels = 50 s at 20 MS/s), input threshold and recorded channels are configurable.
+* **Glitch filter and waveform search** — drop short pulses per channel; find edge / level
+  combinations across channels.
 * **RLE captures** — hardware compression for long captures of quiet signals (20 s × 16 channels at
   20 MS/s verified lossless; up to 2 G samples per channel).
 * **Hardware trigger** — rising / falling / any edge / high / low per channel, with pre-trigger.

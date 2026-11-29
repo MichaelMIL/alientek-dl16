@@ -100,6 +100,19 @@ class Signal:
         d[self.e] = 1
         return (np.cumsum(d, dtype=np.uint32) & 1).astype(np.uint8) ^ self.l0
 
+    def filtered(self, samples: int) -> "Signal":
+        """Glitch filter: without pulses of up to `samples` samples. The level changes only when
+        the input stays there longer; the pieces at both ends of the capture are kept."""
+        if samples <= 0 or not len(self.e):
+            return self
+        start = np.concatenate(([0], self.e)).astype(np.int64)
+        keep = np.diff(np.concatenate((start, [self.n]))) > samples
+        keep[0] = keep[-1] = True
+        lv = (self.l0 ^ (np.arange(len(start)) & 1))[keep]
+        start = start[keep]
+        chg = np.nonzero(lv[1:] != lv[:-1])[0] + 1
+        return Signal(self.l0, start[chg], self.n)
+
     def high_fraction(self) -> float:
         if not len(self.e):
             return float(self.l0)
@@ -191,12 +204,67 @@ def signals_from_packed(packed: list[np.ndarray]) -> list[Signal]:
     return out
 
 
+def signals_from_raw(raw: bytes, depth: int, block: int = 32768) -> list[Signal]:
+    """Signals of a (non-RLE) raw stream, `block` frames at a time: long captures need little
+    more memory than the raw data."""
+    from atk.driver import FRAME, channel_payloads
+    nbytes = -(-depth // 8)
+    parts = [[] for _ in range(NCH)]
+    pos, first, last = [0] * NCH, [0] * NCH, [None] * NCH
+    view = memoryview(raw)
+    for o in range(0, len(raw), block * FRAME):
+        for c, pieces in enumerate(channel_payloads(view[o:o + block * FRAME])):
+            if not pieces:
+                continue
+            p = np.concatenate(pieces)[:nbytes - pos[c]]
+            if not len(p):
+                continue
+            l0, e = packed_edges(p)
+            if last[c] is None:
+                first[c] = l0
+            elif l0 != last[c]:
+                e = np.concatenate([[0], e])
+            parts[c].append((e.astype(np.int64) + pos[c] * 8).astype(np.int32))
+            last[c] = int(p[-1] >> 7)
+            pos[c] += len(p)
+    # channels the device did not send (disabled) come back as all-low
+    return [Signal(first[c], np.concatenate(parts[c]) if parts[c] else np.zeros(0, np.int32),
+                   (pos[c] or nbytes) * 8) for c in range(NCH)]
+
+
 def signals_from_capture(cap) -> list[Signal]:
     """16 Signals of a driver.Capture; RLE captures are not expanded."""
     if not cap.rle:
-        return signals_from_packed(cap.packed)
+        return signals_from_raw(cap.raw, cap.depth)
     n = cap.nsamples
     return [Signal(*rle_edges(c, v, n), n) for c, v in cap.runs]
+
+
+def find_waveform(signals: list[Signal], conditions: dict[int, str], start: int = 0,
+                  end: int | None = None) -> np.ndarray:
+    """Sample positions in [start, end) where all conditions hold at once — codes as for the
+    hardware trigger: R/F/C edges, 1/0 levels (right after the edge), X ignored. With levels only:
+    the positions where the combination begins (and `start` itself if it holds there)."""
+    conds = {int(c): str(v).upper() for c, v in conditions.items() if str(v).upper() != "X"}
+    if not conds or any(v not in "RFC10" or len(v) != 1 or not 0 <= c < len(signals)
+                        for c, v in conds.items()):
+        raise ValueError("conditions must be {channel: R | F | C | 1 | 0}")
+    end = min(s.n for s in signals) if end is None else end
+    t = None
+    for c, v in conds.items():
+        if v in "RFC":
+            s = signals[c]
+            e = s.e if v == "C" else s.e[s.after_edge_levels() == (v == "R")]
+            t = e if t is None else np.intersect1d(t, e, assume_unique=True)
+    levels = {c: int(v) for c, v in conds.items() if v in "10"}
+    hold = lambda x: np.logical_and.reduce([signals[c].level_at(x) == v for c, v in levels.items()])
+    if t is not None:
+        t = t[(t >= start) & (t < end)]
+        return t[hold(t)] if levels and len(t) else t
+    t = np.unique(np.concatenate([signals[c].e for c in levels]))
+    t = t[(t > start) & (t < end)]
+    ok = hold(np.concatenate(([start], t)).astype(np.int64))
+    return np.concatenate(([start], t)).astype(np.int64)[ok & ~np.concatenate(([False], ok[:-1]))]
 
 
 # ---------------------------------------------------------------------------

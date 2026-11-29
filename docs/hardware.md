@@ -60,7 +60,7 @@ From USB descriptors and the vendor app's log:
 | USB ID | `1a86:ffcc` "ATK-Logic-Analyzer" (VID of QinHeng / WCH) |
 | USB | 2.0 High-Speed, vendor-specific interface, bulk EP `0x02` OUT / `0x81` IN, 512-byte packets |
 | Power | self-powered descriptor, 250 mA |
-| Identity response | revision `a`, firmware **9.2** |
+| Identity response | application mode, MCU **19**, hardware **2**, Plus; FPGA **222** from the `0x10` reply (match the vendor log) |
 | Vendor-app log | `DL16 Plus, 端口:9, 速度:2.0, MFW:19, FFW:222, HFW:2, SFW:0` — model, port, USB speed 2.0, and firmware versions (MFW / FFW / HFW / SFW — presumably MCU, FPGA, hardware and software) |
 
 ---
