@@ -16,9 +16,9 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
   0x13 was not tested, it sits behind the same gate.
 - [x] **Software serial trigger** (UART 8N1) — `analysis.find_uart`, web app *UART match*, MCP
   `wait_for_uart`. Can miss data between captures.
-- [x] **RLE capture** — library, web app, MCP, docs, presentation (docs/protocol.md §7.4)
+- [x] **RLE capture** — library, web app, MCP, docs, presentation (docs/protocol.md §7.5)
   - [x] channel alignment when the device memory fills up: aligned at the end, verified
-    2026-12-02 (docs/protocol.md §7.4)
+    2026-12-02 (docs/protocol.md §7.5)
 - [x] ~~**Roll mode**~~ — DL32 only (manual §5.3.4); not tested on the DL16 Plus.
 
 ## From the second binary pass (docs/hidden-features.md §6–7)
@@ -61,9 +61,7 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
 
 ## From the firmware images (docs/hidden-features.md §9)
 
-- [ ] **Roll mode on the DL16 Plus** — FPGA 222 added it ("Support roll mode") and ATK-Logic no
-  longer hides it for the DL16: try the second `0x12` trailer byte = 1 (collect type 3, buffer off)
-  and decode the stream it sends
-- [ ] **What sleep (`0a 87 00`) does besides the LED** — test on hardware: does it stop running
-  PWM outputs, do captures work without a wake first, are settings kept (the firmware images can't
-  answer it: MCU encrypted, FPGA bitstream unreadable)
+- [x] **Roll mode on the DL16 Plus** — works: second `0x12` trailer byte = 1 streams until STOP.
+  `ATK.roll()`, web app / MCP "gap-free continuous run" (verified 10 s × 16 ch at 20 MS/s, no loss)
+- [x] **What sleep does** — tested: asleep the analyzer does not capture (0 data frames); the PWM
+  configuration survives sleep/wake; captures always wake it first

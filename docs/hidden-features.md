@@ -30,7 +30,7 @@ Long commands (2048 B, FPGA) — the complete set is `0x10`–`0x15`, `0x17`, `0
 | Command | Vendor function | What it does | Our status |
 |---------|-----------------|--------------|------------|
 | `0x12` trailer byte 1 | collect type *Instant* | capture at once, ignoring trigger conditions | always 0 |
-| `0x12` trailer byte 2 | collect type *Roll* | rolling live view | always 0; DL32 only |
+| `0x12` trailer byte 2 | collect type *Roll* | rolling live view | **done**: works on the DL16 Plus with FPGA 222 (gap-free stream until STOP) |
 | `0x13` | `StageTrigger` | multi-stage (parallel) trigger: stages with level and counter | DL32 only |
 | `0x14` | `SerialTrigger` | clocked serial trigger | decoded; *verified* not working on the DL16 Plus |
 | `0x15` + 1 byte | `Stop(mode)` | 0 = stop now, 1 = stop and upload what was recorded | sent without the byte; DL32 only per manual |

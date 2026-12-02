@@ -22,6 +22,8 @@ logic analyzer, plus a browser-based analyzer app built on it.
   20 MS/s verified lossless; up to 2 G samples per channel).
 * **Hardware trigger** — rising / falling / any edge / high / low per channel, with pre-trigger.
 * **PWM outputs** — PWM0 / PWM1, 1 Hz – 20 MHz, 5 ns resolution (verified up to 20 MHz).
+* **Gap-free streaming (roll mode)** — one continuous stream with no sample lost, e.g. 16 channels
+  at 20 MS/s for as long as you like (works on the DL16 Plus with FPGA firmware 222).
 * **Continuous capture** — back-to-back captures (at the default 20 MS/s × 500 ms: every
   ~0.65 s, ~72–77 % time coverage).
 * **Decoders** — UART, SPI, I²C, CAN, 1-Wire, WS2812 (NeoPixel) built in, plus every installed
@@ -109,7 +111,7 @@ Details: [docs/protocol.md](docs/protocol.md).
 
 ## Limitations
 
-* Stage/serial (protocol) triggers and roll mode are DL32-only features. A software serial trigger
+* Stage/serial (protocol) triggers are DL32-only features. A software serial trigger
   (UART) replaces the former but can miss data between captures.
 * Continuous capture has gaps between captures (~150–200 ms at the default settings).
 

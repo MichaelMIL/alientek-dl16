@@ -555,6 +555,102 @@ class ATK:
             raise ATKError(f"incomplete capture: {st['data']}/{expected} data frames")
         return Capture(raw=raw, t_start=t0, rate=rate, depth=depth, channels=enabled)
 
+    def roll(self, sample_rate: int | None = None, channels=None, threshold_v: float | None = None,
+             chunk_s: float = 0.5, duration: float | None = None):
+        """Roll mode: one gap-free stream until stopped (collect type 3, the second trailer byte
+        of 0x12; DL16 since FPGA 222). Yields (first_sample, [16 analysis.Signal]) for every
+        `chunk_s` of data; stop by leaving the loop (or after `duration` seconds). Streams only
+        while rate × channels ≤ 320 MS/s. Verified: 10 s at 20 MS/s × 16 channels, no sample lost.
+
+            for start, sigs in atk.roll(sample_rate=1_000_000, channels=[1, 2]):
+                ...                                   # break to stop
+        """
+        from atk import analysis as A
+        rate = int(sample_rate or self.sample_rate)
+        thr = self.threshold_v if threshold_v is None else threshold_v
+        enabled = tuple(sorted(set(range(NCH)) if channels is None else {int(c) for c in channels}))
+        if not enabled or not all(0 <= c < NCH for c in enabled):
+            raise ATKError("channels must be a non-empty set of 0 … 15")
+        if not P.streams(rate, len(enabled)):
+            raise ATKError(f"roll mode needs rate × channels ≤ {P.STREAM_MAX_BITS_S / 1e6:g} MS/s "
+                           f"({rate / 1e6:g} MHz × {len(enabled)})")
+        if self.state != "idle":
+            raise ATKError(f"device not idle (state={self.state})")
+        chunk = max(1, int(rate * chunk_s) // 8)                  # bytes per channel per chunk
+        self._write(P.CMD_CFG_1, "CFG_1")
+        self._drain(512, self.drain_ms, quiet=1)
+        self._write(P.capture_params_command(max(8, rate // 8 * 8), trigger_fraction=0, sample_rate=rate,
+                                             threshold_v=thr), "PARAMS")
+        bufs: list[bytes] = []
+        st = {"go": True, "pending": 0, "err": 0}
+
+        def cb(t):
+            s = t.getStatus()
+            if s == usb1.TRANSFER_COMPLETED and t.getActualLength():
+                bufs.append(bytes(t.getBuffer()[:t.getActualLength()]))
+            elif s not in (usb1.TRANSFER_COMPLETED, usb1.TRANSFER_CANCELLED, usb1.TRANSFER_TIMED_OUT):
+                st["err"] += 1
+            if st["go"] and s in (usb1.TRANSFER_COMPLETED, usb1.TRANSFER_TIMED_OUT):
+                t.submit()
+            else:
+                st["pending"] -= 1
+
+        xfers = []
+        for _ in range(self.n_urbs):
+            t = self.h.getTransfer()
+            t.setBulk(EP_IN, XFER, callback=cb, timeout=0)
+            t.submit()
+            xfers.append(t)
+        st["pending"] = len(xfers)
+        nib = P.parse_fpga_command(P.simple_trigger_command({}, enabled=set(enabled)))["payload"][:NCH // 2]
+        self.state = "capturing"
+        self.cancel.clear()
+        self._write(P.fpga_command(0x12, nib + bytes([0, 1])), "ROLL")
+        t0 = time.monotonic()
+        pend = {c: bytearray() for c in enabled}                 # per-channel bytes not yet yielded
+        last = {c: None for c in enabled}
+        pos = 0
+        try:
+            while not self.cancel.is_set() and (duration is None or time.monotonic() - t0 < duration):
+                self.ctx.handleEventsTimeout(tv=0.02)
+                if st["err"]:
+                    raise ATKError("USB error during roll mode")
+                while bufs:
+                    raw = bufs.pop(0)
+                    for c, pieces in enumerate(channel_payloads(raw)):
+                        if c in pend:
+                            for p in pieces:
+                                pend[c] += p.tobytes()
+                while all(len(pend[c]) >= chunk for c in enabled):
+                    sigs = []
+                    for c in range(NCH):
+                        if c not in pend:
+                            sigs.append(A.Signal(0, np.zeros(0, np.int32), chunk * 8))
+                            continue
+                        p = np.frombuffer(bytes(pend[c][:chunk]), np.uint8)
+                        del pend[c][:chunk]
+                        l0, e = A.packed_edges(p)
+                        if last[c] is not None and l0 != last[c]:
+                            e = np.concatenate([[0], e]).astype(np.int32)   # edge at the chunk border
+                        sigs.append(A.Signal(l0 if last[c] is None else last[c], e, chunk * 8))
+                        last[c] = int(p[-1] >> 7)
+                    yield pos, sigs
+                    pos += chunk * 8
+        finally:
+            st["go"] = False
+            self._write(P.CMD_STOP, "STOP")
+            for t in xfers:
+                try:
+                    t.cancel()
+                except usb1.USBError:
+                    pass
+            end = time.monotonic() + 1
+            while st["pending"] > 0 and time.monotonic() < end:
+                self.ctx.handleEventsTimeout(tv=0.02)
+            self._drain(XFER, self.drain_ms, quiet=2)
+            self.cancel.clear()
+            self.state = "idle"
+
 
 def run_atk_init(timeout=30):
     """Launch ATK-Logic until it reports the device connected, then SIGKILL it

@@ -224,6 +224,8 @@ def _normalise(body: dict) -> dict:
         out["trigger_position"] = min(1.0, max(0.0, float(out["trigger_position"])))
     if "glitch" in out:
         out["glitch"] = {str(int(c)): float(ns) for c, ns in (out["glitch"] or {}).items() if float(ns) > 0}
+    if "gapless" in out:
+        out["gapless"] = bool(out["gapless"])
     if "rle" in out:
         out["rle"] = bool(out["rle"])
     if "trigger_timeout" in out:
@@ -607,23 +609,27 @@ async def pwm_stop(output: int | None = None) -> str:
 
 @mcp.tool()
 async def start_continuous(keep: Literal["all", "activity"] = "all", trigger_channels: list[int] | None = None,
-                           stop_after: int = 0, stop_on_activity: bool = False, interval_s: float = 0) -> str:
+                           stop_after: int = 0, stop_on_activity: bool = False, interval_s: float = 0,
+                           gapless: bool = False) -> str:
     """Start continuous captures: back-to-back (≈1.5 per second) or, with interval_s > 0, one
     capture every interval_s seconds (counted from the start of the previous capture; a capture
     that takes longer is followed immediately) — e.g. interval_s=60 to log a slow signal once a
     minute. keep="activity" discards captures without edges on trigger_channels (all channels if
     empty). stop_after>0 stops automatically; stop_on_activity stops at the first capture with
-    activity. Captures appear in the web UI."""
+    activity. gapless=True: roll mode — one continuous stream cut into 0.5 s captures with no
+    sample lost (rate × channels ≤ 320 MHz; trigger, interval and RLE are not used). Captures
+    appear in the web UI."""
     if not 0 <= interval_s <= 86400:
         raise ToolError("interval_s must be 0 … 86400")
     await ensure_ready()
     await apply_settings({"keep": keep, "keep_channels": chans_or_all(trigger_channels) if trigger_channels else [],
                                  "stop_after": stop_after, "stop_on_activity": stop_on_activity,
-                                 "interval_s": interval_s})
+                                 "interval_s": interval_s, "gapless": gapless})
     await post("/api/start")
     return (f"Continuous capture started (keep={keep}, stop_after={stop_after or 'never'}, "
             f"stop_on_activity={stop_on_activity}, "
-            + (f"one capture every {interval_s:g} s)." if interval_s else "back-to-back)."))
+            + ("gap-free roll mode)." if gapless else f"one capture every {interval_s:g} s)." if interval_s
+               else "back-to-back)."))
 
 
 @mcp.tool()

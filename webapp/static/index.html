@@ -199,6 +199,7 @@
           </select></label>
         <label>Software-trigger channels <input id="setKeepCh" placeholder="e.g. 1,2 — empty = any"></label>
         <label>UART match <span class="pwmrow"><input id="setUartCh" type="number" min="1" max="16" title="channel"><input id="setUartBaud" type="number" min="1" title="baud rate"><input id="setUartData" placeholder='text, or hex: 0x68 65' title="text, or hex bytes starting with 0x"></span></label>
+        <label class="chk" title="roll mode: one continuous stream cut into captures, no sample lost (rate × channels ≤ 320 MS/s; trigger, interval and RLE are not used)"><input type="checkbox" id="setGapless"> gap-free continuous run (roll mode)</label>
         <label class="chk"><input type="checkbox" id="setStopAct"> stop continuous run on activity / UART match</label>
         <label>Stop after N captures <input id="setStopAfter" type="number" min="0" placeholder="0 = never"></label>
         <label>Capture every N s (continuous) <input id="setInterval" type="number" min="0" max="86400" step="any" placeholder="0 = back-to-back" title="the next capture starts this long after the start of the previous one; captures that take longer are followed immediately"></label>

@@ -430,3 +430,13 @@ Modbus (38 CRCs correct), 24xx EEPROM, SPI flash, DHT11, USB PD and SWD decode
 analysis.export_samples_csv([cap], names, rate)    # ATK-Logic's CSV layout, one row per change
 analysis.copy_channel(sig, n, src_shift=0)         # a Signal re-cut to n samples, shifted
 ```
+
+## Gap-free streaming (roll mode)
+
+```python
+for start, sigs in atk.roll(sample_rate=20_000_000, channels=None, chunk_s=0.5):
+    ...            # 16 Signals for samples start … start + 0.5 s; leave the loop to stop
+```
+
+One continuous stream (collect type 3) cut into chunks; edges across chunk borders are kept.
+Needs rate × channels ≤ 320 MS/s. `wake()` / `sleep()`: asleep, the analyzer does not capture.

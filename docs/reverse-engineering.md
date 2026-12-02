@@ -478,7 +478,8 @@ first scripts' `set_configuration()` / `clear_halt()` calls, which ATK never mak
 | Item | Lead |
 |------|------|
 | Stage and serial triggers (`0x13`, `0x14`) | DL32 only (vendor source and manual §5.12). `0x14` was decoded and tested live 2026-11-29: it never fires on the DL16 Plus (protocol.md §3.3.1) |
-| RLE | solved 2026-11-29, see protocol.md §7.4 (roll mode: DL32 only, manual §5.3.4) |
+| RLE | solved 2026-11-29, see protocol.md §7.5 |
+| Roll mode | solved 2026-12-02: works on the DL16 Plus with FPGA 222 (manual: DL32 only), protocol.md §7.4 |
 
 ## 17. Timeline
 

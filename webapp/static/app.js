@@ -1338,6 +1338,7 @@ function syncSettingsForm() {
     $("#setDurMs").value = +(st.depth / st.sample_rate * 1000).toPrecision(6);
     $("#setThr").value = st.threshold_v;
     $("#setRle").checked = !!st.rle;
+    $("#setGapless").checked = !!st.gapless;
     $("#setGlitch").value = Object.entries(st.glitch || {}).map(([c, ns]) => `${+c + 1}:${ns}`).join(", ");
   }
 }
@@ -1364,7 +1365,7 @@ function pushSettings() {
   const rec = $("#setRecVisible").checked ? [...Array(NCH).keys()].filter((c) => !UI.hidden[c]) : [];
   post("/api/settings", { sample_rate: rate, depth: Math.round(rate * ms / 1000), threshold_v: +$("#setThr").value,
     trigger_position: (+$("#setTrigPos").value || 0) / 100, trigger_timeout: +$("#setTrigWait").value || 10,
-    channels: rec, rle: $("#setRle").checked, glitch,
+    channels: rec, rle: $("#setRle").checked, glitch, gapless: $("#setGapless").checked,
     keep_uart: { ch: (+$("#setUartCh").value || 2) - 1, baud: +$("#setUartBaud").value || 115200, data: inputToHex($("#setUartData").value) },
     rearm: $("#setRearm").value, keep: $("#setKeep").value, keep_channels: ch,
     stop_on_activity: $("#setStopAct").checked, stop_after: +$("#setStopAfter").value || 0,
@@ -1376,7 +1377,7 @@ for (const ch of [0, 1]) {
   $(`#pwm${ch}Stop`).onclick = () => post("/api/pwm", { channel: ch, stop: true }).catch((e) => toast(e.message, "error"));
 }
 $("#trigClear").onclick = () => post("/api/settings", { trigger: {} });
-for (const id of ["setRle", "setGlitch", "setUartCh", "setUartBaud", "setUartData", "setTrigPos", "setTrigWait", "setRecVisible", "setRate", "setDurMs", "setThr", "setRearm", "setKeep", "setKeepCh", "setStopAct", "setStopAfter", "setInterval", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
+for (const id of ["setRle", "setGapless", "setGlitch", "setUartCh", "setUartBaud", "setUartData", "setTrigPos", "setTrigWait", "setRecVisible", "setRate", "setDurMs", "setThr", "setRearm", "setKeep", "setKeepCh", "setStopAct", "setStopAfter", "setInterval", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
 $("#acqInfo").onclick = () => $("#btnSettings").click();
 $("#btnSettings").onclick = () => {
   syncSettingsForm();

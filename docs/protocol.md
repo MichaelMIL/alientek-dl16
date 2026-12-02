@@ -54,7 +54,7 @@ the device ignores them). `CMD_START` additionally uses bytes 8–15.
 | `CMD_PROBE` | `0a 81 0b 00 00 00 00 00` | — | `0xFF × 512` while not ready, then identity |
 | `CMD_CFG_0` | `0a 87 00 0b 00 00 00 00` | — | ack `0a 87 01 NN` |
 | `CMD_CFG_1` | `0a 87 01 0b 00 00 00 00` | — | ack, or the arm-status cycle (§5) |
-| `CMD_START` | `0a 87 00 0b 00 00 00 00` | `00 00 00 01 00 08 00 00` | ack → device idle/ready. Actually the vendor's **FPGA sleep** (`fpgaDormancy`; bytes 8–15 are leftovers): LED red. Follow it with `CMD_CFG_1` (`0a 87 01`, **wake**: LED green) |
+| `CMD_START` | `0a 87 00 0b 00 00 00 00` | `00 00 00 01 00 08 00 00` | ack → device idle/ready. Actually the vendor's **FPGA sleep** (`fpgaDormancy`; bytes 8–15 are leftovers): LED red, **no captures** (0 data frames until a wake); the PWM configuration is kept. Follow it with `CMD_CFG_1` (`0a 87 01`, **wake**: LED green) |
 | `CMD_START_A` | `0a 87 00 0b 00 00 00 00` | `37 00 00 01 00 08 00 00` | vendor re-arm step (optional) |
 
 ### 3.2 Long commands — 2048 bytes
@@ -272,7 +272,16 @@ def split_channels(raw: bytes):
     return [np.unpackbits(p, bitorder="little") for p in packed]   # 10 M samples each
 ```
 
-### 7.4 RLE captures (flags `0x80 | 0x40` in `0x11`)
+### 7.4 Roll mode — gap-free streaming
+
+The second trailer byte of `0x12` (the vendor's collect type 3, "roll") makes the device stream
+**until `CMD_STOP`**, independent of the depth in `0x11`; buffer flag off. Same frames as a normal
+capture (`0x040a`, `0x030a`, data frames per channel in rotation, `0x060a` after STOP). Verified
+2026-12-02 on FPGA 222 (its release note: "Support roll mode"): 10 s at 20 MS/s on 16 channels,
+40 MB/s, every PWM edge exact; 6 s at 1 MS/s. Streams only while rate × channels ≤ 320 MS/s.
+The manual's "DL32 only" predates FPGA 222.
+
+### 7.5 RLE captures (flags `0x80 | 0x40` in `0x11`)
 
 Verified on the DL16 Plus, 2026-11-29. Same frames, but each channel's payload is a sequence of
 
@@ -310,8 +319,8 @@ Verified on the DL16 Plus, 2026-11-29. Same frames, but each channel's payload i
 | Simple trigger, channel selection, PWM | **solved** (§3.3–3.5) |
 | Power-up init | **not needed** (§2) |
 | Stage / serial triggers (`0x13`, `0x14`) | DL32 only; `0x14` decoded, never fires on the DL16 Plus (§3.3.1) |
-| RLE | **solved** (§7.4), including channel alignment after memory-full |
-| Roll mode | DL32 only (manual §5.3.4) |
+| RLE | **solved** (§7.5), including channel alignment after memory-full |
+| Roll mode | **solved** (§7.4), works on the DL16 Plus with FPGA 222 |
 
 ## 9. `.atkdl` session files
 

@@ -221,6 +221,7 @@ Settings (gear icon) for unattended runs:
 | **Keep captures: only with activity** | software trigger — captures with no edges (on the *trigger channels*, or any channel) are discarded |
 | **Trigger channels** | e.g. `1,2`; empty = any channel |
 | **Keep captures: only with UART data** + **UART match** | software serial trigger — keep only captures whose 8N1 UART (channel, baud) contains the text, or hex bytes starting with `0x`. Combine it with a hardware falling-edge trigger on that channel. Can miss data between captures |
+| **Gap-free continuous run (roll mode)** | Run streams continuously and cuts the stream into 0.5 s captures with no sample lost (coverage 100 %); needs rate × channels ≤ 320 MS/s, ignores trigger / interval / RLE. A settings change restarts the stream (one short gap) |
 | **Stop continuous run on activity / UART match** | stop as soon as a capture with activity arrives |
 | **Stop after N captures** | stop automatically |
 | **Capture every N s** | continuous runs: start a capture every N seconds (0 / empty = back-to-back, max 86400) |

@@ -14,7 +14,7 @@ hundreds of 500 ms captures fit easily in memory.
 """
 from __future__ import annotations
 
-import argparse, asyncio, io, collections, glob, json, os, queue, threading, time, traceback
+import argparse, asyncio, io, types, collections, glob, json, os, queue, threading, time, traceback
 import webbrowser
 from datetime import datetime
 
@@ -140,11 +140,12 @@ class Worker(threading.Thread):
                          "urbs": 32, "sample_rate": D.SAMPLE_RATE, "depth": D.DEPTH,
                          "threshold_v": P.DEFAULT_THRESHOLD_V,
                          "trigger": {}, "trigger_position": 0.1, "trigger_timeout": 10.0,
-                         "channels": [], "rle": False, "glitch": {},
+                         "channels": [], "rle": False, "glitch": {}, "gapless": False, "roll_chunk_s": 0.5,
                          "keep_uart": {"ch": 1, "baud": 115200, "data": ""}, "pwm": {"0": None, "1": None}}
         self.stats = {"captures": 0, "skipped": 0, "errors": 0, "cycle_s": None,
                       "coverage": None, "run_start": None, "run_captures": 0}
         self._stop = threading.Event()
+        self._roll_warned = False
         self._cycle = collections.deque(maxlen=10)
         self._last_start: float | None = None      # monotonic start of the previous capture of the run
         self._waiting = False                       # continuous run pausing for interval_s
@@ -202,7 +203,12 @@ class Worker(threading.Thread):
             elif self.continuous and self.state == "ready":
                 if next_capture_delay(self._last_start, float(self.settings["interval_s"]), time.monotonic()) <= 0:
                     self._waiting = False
-                    self._capture(continuous=True)
+                    st = self.settings
+                    nch = len(st["channels"] or []) or D.NCH
+                    if st["gapless"] and not st["rle"] and P.streams(int(st["sample_rate"]), nch):
+                        self._roll()
+                    else:
+                        self._capture(continuous=True)
             elif self._waiting:                         # run ended while pausing (cancel)
                 self._waiting = False
                 self._push_status()
@@ -310,6 +316,12 @@ class Worker(threading.Thread):
         kw = dict(kw)
         if "rle" in kw:
             kw["rle"] = bool(kw["rle"])
+        if "gapless" in kw:
+            kw["gapless"] = bool(kw["gapless"])
+        if "roll_chunk_s" in kw:
+            kw["roll_chunk_s"] = float(kw["roll_chunk_s"])
+            if not 0.05 <= kw["roll_chunk_s"] <= 10:
+                raise ValueError("roll_chunk_s must be 0.05 … 10 s")
         if "interval_s" in kw:
             kw["interval_s"] = round(float(kw["interval_s"] or 0), 3)
             if not 0 <= kw["interval_s"] <= MAX_INTERVAL_S:
@@ -433,8 +445,50 @@ class Worker(threading.Thread):
             self.srv.log(f"USB error: {e} — reconnect the analyzer", "error")
             return
         self.state = "ready"
+        self._process(c, A.signals_from_capture(c), continuous, t_cycle, prev_start, st)
 
-        sigs = A.signals_from_capture(c)
+    def _roll(self):
+        """Gap-free continuous run (roll mode): one stream, cut into chunks that are stored as
+        captures with a 0 ms gap. Ends when the run stops or a command is queued (the run then
+        restarts after it)."""
+        st = self.settings
+        rate, chans = int(st["sample_rate"]), st["channels"] or list(range(D.NCH))
+        if st["trigger"] and not self._roll_warned:
+            self.srv.log("gap-free run: the hardware trigger is not used", "info")
+            self._roll_warned = True
+        self.dev.cancel.clear()
+        self.state = "capturing"
+        self._push_status()
+        t_wall = time.time()
+        gen = self.dev.roll(sample_rate=rate, channels=chans, chunk_s=float(st["roll_chunk_s"]))
+        try:
+            for start, sigs in gen:
+                c = types.SimpleNamespace(t_start=t_wall + start / rate, rate=rate, depth=sigs[0].n,
+                                          channels=tuple(chans), truncated=False)
+                t = time.monotonic()
+                self.state = "ready"
+                self._process(c, sigs, True, t, self._last_start, st)
+                self.state = "capturing"
+                self._last_start = t
+                if not self.continuous or not self.q.empty():
+                    break
+        except D.ATKError as e:
+            self.stats["errors"] += 1
+            self.continuous = False
+            self.srv.log(f"gap-free run failed: {e}", "warn")
+        except Exception as e:  # USB gone etc.
+            self.stats["errors"] += 1
+            self.continuous = False
+            self.dev = None
+            self._set("error", f"USB error: {e}")
+            return
+        finally:
+            gen.close()
+        self.state = "ready" if self.dev and self.dev.state == "idle" else "error"
+        self._push_status()
+
+    def _process(self, c, sigs, continuous, t_cycle, prev_start, st):
+        """Statistics, keep filter, store, recording and stop conditions for one capture."""
         if c.truncated:
             self.srv.log(f"device memory full: {sigs[0].n / c.rate:.3f} s of {c.depth / c.rate:g} s recorded", "warn")
         dur = sigs[0].n / c.rate
