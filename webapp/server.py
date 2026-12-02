@@ -42,7 +42,17 @@ WEB_DIR = os.path.join(HERE, "static")
 # ---------------------------------------------------------------------------
 
 MAX_EDGES = 300_000_000            # edges kept in memory over all captures (4 bytes each)
-MAX_SR_SAMPLES = 400_000_000       # .sr export expands every sample (2 bytes each)
+MAX_SR_SAMPLES = 400_000_000       # .sr / .bin export expands every sample (2 bytes each)
+MAX_INTERVAL_S = 86400.0           # longest pause setting between continuous captures
+
+
+def next_capture_delay(last_start: float | None, interval_s: float, now: float) -> float:
+    """Seconds until the next continuous capture: it starts `interval_s` after the START of the
+    previous one (vendor "sampling interval"); 0 = back-to-back, and a capture that took longer
+    than the interval is followed immediately."""
+    if last_start is None or interval_s <= 0:
+        return 0.0
+    return max(0.0, last_start + interval_s - now)
 
 
 class Store:
@@ -125,7 +135,7 @@ class Worker(threading.Thread):
         self.seq = 0
         self.last_end: float | None = None
         self.settings = {"rearm": "fast", "keep": "all", "keep_channels": [],
-                         "stop_after": 0, "stop_on_activity": False, "max_captures": 200,
+                         "stop_after": 0, "stop_on_activity": False, "max_captures": 200, "interval_s": 0.0,
                          "urbs": 32, "sample_rate": D.SAMPLE_RATE, "depth": D.DEPTH,
                          "threshold_v": P.DEFAULT_THRESHOLD_V,
                          "trigger": {}, "trigger_position": 0.1, "trigger_timeout": 10.0,
@@ -135,15 +145,25 @@ class Worker(threading.Thread):
                       "coverage": None, "run_start": None, "run_captures": 0}
         self._stop = threading.Event()
         self._cycle = collections.deque(maxlen=10)
+        self._last_start: float | None = None      # monotonic start of the previous capture of the run
+        self._waiting = False                       # continuous run pausing for interval_s
 
     # -- api -----------------------------------------------------------------
     def post(self, cmd: str, **kw):
         self.q.put((cmd, kw))
 
+    def next_capture_in(self) -> float | None:
+        """Seconds until the next capture of a continuous run that is pausing (else None)."""
+        if not self.continuous or self.state != "ready" or self.settings["interval_s"] <= 0:
+            return None
+        d = next_capture_delay(self._last_start, self.settings["interval_s"], time.monotonic())
+        return round(d, 3) if d > 0 else None
+
     def status(self) -> dict:
         return {"state": self.state, "message": self.message, "identity": self.identity,
                 "device": P.describe_device(self.identity),
-                "continuous": self.continuous, "recording": self.recording,
+                "continuous": self.continuous, "next_capture_in": self.next_capture_in(),
+                "recording": self.recording,
                 "rec_count": self.rec_count, "settings": self.settings, "stats": self.stats,
                 "rate": self.settings["sample_rate"], "depth": self.settings["depth"],
                 "rates": sorted(P.SAMPLE_RATES.values())}
@@ -158,19 +178,35 @@ class Worker(threading.Thread):
     # -- thread ----------------------------------------------------------------
     def run(self):
         while not self._stop.is_set():
-            try:
-                cmd, kw = (self.q.get_nowait() if self.continuous and self.state == "ready"
-                           else self.q.get(timeout=0.25))
-            except queue.Empty:
-                cmd = None
-            try:
-                if cmd:
-                    self._handle(cmd, kw)
-                elif self.continuous and self.state == "ready":
+            self.step()
+
+    def step(self, poll: float = 0.25):
+        """One pass of the worker loop: handle a queued command, or start the next capture of a
+        continuous run once its interval has passed. Never blocks longer than `poll` seconds, so
+        stop / cancel / settings are handled promptly during a long interval."""
+        run = self.continuous and self.state == "ready"
+        wait = (next_capture_delay(self._last_start, float(self.settings["interval_s"]), time.monotonic())
+                if run else poll)
+        if run and wait > 0 and not self._waiting:
+            self._waiting = True
+            self._push_status()                       # countdown for the UI
+        try:
+            cmd, kw = self.q.get(timeout=min(wait, poll)) if wait > 0 else self.q.get_nowait()
+        except queue.Empty:
+            cmd = None
+        try:
+            if cmd:
+                self._handle(cmd, kw)
+            elif self.continuous and self.state == "ready":
+                if next_capture_delay(self._last_start, float(self.settings["interval_s"]), time.monotonic()) <= 0:
+                    self._waiting = False
                     self._capture(continuous=True)
-            except Exception as e:
-                self.srv.log(f"worker error: {e}", "error")
-                traceback.print_exc()
+            elif self._waiting:                         # run ended while pausing (cancel)
+                self._waiting = False
+                self._push_status()
+        except Exception as e:
+            self.srv.log(f"worker error: {e}", "error")
+            traceback.print_exc()
 
     def shutdown(self):
         self.continuous = False
@@ -199,12 +235,15 @@ class Worker(threading.Thread):
                 self.continuous = True
                 self.stats.update(run_start=time.time(), run_captures=0)
                 self.last_end = None
+                self._last_start = None
+                self._cycle.clear()                   # cycle / coverage of this run
                 self.srv.log("continuous capture started")
                 self._push_status()
         elif cmd == "stop":
             if self.continuous:
                 self.continuous = False
                 self.srv.log("continuous capture stopped")
+            self._waiting = False
             self._push_status()
         elif cmd == "settings":
             try:
@@ -269,6 +308,10 @@ class Worker(threading.Thread):
         kw = dict(kw)
         if "rle" in kw:
             kw["rle"] = bool(kw["rle"])
+        if "interval_s" in kw:
+            kw["interval_s"] = round(float(kw["interval_s"] or 0), 3)
+            if not 0 <= kw["interval_s"] <= MAX_INTERVAL_S:
+                raise ValueError(f"interval must be 0 … {MAX_INTERVAL_S:g} s")
         if "glitch" in kw:
             kw["glitch"] = {str(int(c)): float(ns) for c, ns in (kw["glitch"] or {}).items() if float(ns) > 0}
             if any(not 0 <= int(c) < D.NCH or not ns <= 1e9 for c, ns in kw["glitch"].items()):
@@ -355,6 +398,9 @@ class Worker(threading.Thread):
         self.dev.cancel.clear()
         self.state = "capturing"
         t_cycle = time.monotonic()
+        prev_start = self._last_start if continuous else None
+        if continuous:
+            self._last_start = t_cycle                # the interval counts from the start
         if self.settings["trigger"] or self.settings["depth"] / self.settings["sample_rate"] > 1.5:
             self._push_status()                       # long enough to show (and cancel)
         try:
@@ -393,7 +439,9 @@ class Worker(threading.Thread):
         gap = None if self.last_end is None else max(0.0, (c.t_start - self.last_end) * 1e3)
         self.last_end = c.t_start + dur
         self.seq += 1
-        cyc = time.monotonic() - t_cycle
+        # cycle = start-to-start period of a continuous run (includes the interval and the
+        # host work between captures); for the first capture / single captures: capture time
+        cyc = (t_cycle - prev_start) if prev_start is not None else time.monotonic() - t_cycle
         self._cycle.append(cyc)
         avg = sum(self._cycle) / len(self._cycle)
         self.stats.update(captures=self.stats["captures"] + 1, cycle_s=round(avg, 3),
@@ -630,17 +678,22 @@ class Server:
             raise web.HTTPBadRequest(text="no captures")
         stamp = datetime.fromtimestamp(caps[0].t).strftime("%Y%m%d-%H%M%S")
         rate = caps[0].rate
-        if fmt in ("sr", "vcd") and any(c.rate != rate for c in caps):
+        if fmt not in ("sr", "vcd", "csv", "bin"):
+            raise web.HTTPBadRequest(text=f"unknown export format {fmt!r} (sr, vcd, csv, bin)")
+        if fmt in ("sr", "vcd", "bin") and any(c.rate != rate for c in caps):
             raise web.HTTPBadRequest(text="captures use different sample rates — export them separately")
 
-        if fmt == "sr" and sum(c.signals[0].n for c in caps) > MAX_SR_SAMPLES:
-            raise web.HTTPBadRequest(text="too many samples for .sr (it stores every sample) — export VCD instead")
+        if fmt in ("sr", "bin") and sum(c.signals[0].n for c in caps) > MAX_SR_SAMPLES:
+            raise web.HTTPBadRequest(text=f"too many samples for .{fmt} (it stores every sample, max "
+                                          f"{MAX_SR_SAMPLES / 1e6:,.0f} M) — export fewer captures or VCD instead")
 
         def work():
             if fmt == "sr":
                 return A.export_sr(caps, names, rate), "application/zip", "sr"
             if fmt == "vcd":
                 return A.export_vcd(caps, names, rate), "text/plain", "vcd"
+            if fmt == "bin":
+                return A.export_bin(caps, rate), "application/octet-stream", "bin"
             if fmt == "csv":
                 rows = []
                 for c in caps:
@@ -651,6 +704,9 @@ class Server:
             raise ValueError(fmt)
         data, ctype, ext = await self.run_blocking(work)
         fname = f"atk_{stamp}_{len(caps)}cap.{ext}"
+        if fmt == "bin":     # no room for metadata in the file: rate in the name, 16 channels × uint16 LE
+            r = f"{rate / 1e9:g}GHz" if rate >= 1e9 else f"{rate / 1e6:g}MHz" if rate >= 1e6 else f"{rate / 1e3:g}kHz"
+            fname = f"atk_{stamp}_{len(caps)}cap_{r}_u16le.bin"
         return web.Response(body=data, content_type=ctype,
                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 

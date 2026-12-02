@@ -8,7 +8,7 @@ waveform summaries, measurements and decoders cheap.
   * packed_edges()      packed LSB-first bits → (l0, edges)
   * Signal.wave()       per-pixel summary or exact edges for a view range
   * decode_uart/spi/i2c protocol decoders → annotation dicts
-  * export_sr/vcd/csv   file exporters (single capture or a whole session)
+  * export_sr/vcd/csv/bin  file exporters (single capture or a whole session)
 """
 from __future__ import annotations
 
@@ -495,6 +495,42 @@ def export_sr(captures: list, names: list[str], rate: float) -> bytes:
                     s16 |= s.to_bits()[:n].astype("<u2") << c
             z.writestr(f"logic-1-{k}", s16.tobytes())
     return buf.getvalue()
+
+
+def export_bin(captures: list, rate: float | None = None, chunk: int = 1 << 22) -> bytearray:
+    """Raw binary: every sample as a little-endian uint16, bit n = channel n (the sigrok logic
+    layout, as Capture.samples16()). Captures are concatenated like export_sr (gaps dropped);
+    each contributes min(Signal.n) samples. Built `chunk` samples at a time from the edge lists,
+    so the only full-size buffer is the result (2 bytes per sample). `rate` (optional) checks
+    that all captures with a .rate use it."""
+    if rate is not None and any(getattr(c, "rate", rate) != rate for c in captures):
+        raise ValueError("captures use different sample rates")
+    lens = [min(s.n for s in cap.signals) for cap in captures]
+    out = bytearray(2 * sum(lens))
+    s16 = np.frombuffer(out, dtype="<u2")
+    off = 0
+    for cap, n in zip(captures, lens):
+        for a in range(0, n, chunk):
+            b = min(n, a + chunk)
+            view = s16[off + a:off + b]                     # zero-initialised by bytearray()
+            for c, s in enumerate(cap.signals):
+                lo = int(np.searchsorted(s.e, a, side="right"))    # edges ≤ a: level at sample a
+                hi = int(np.searchsorted(s.e, b, side="left"))     # edges inside (a, b)
+                lvl = s.l0 ^ (lo & 1)
+                if hi == lo:
+                    if lvl:
+                        view |= np.uint16(1 << c)
+                    continue
+                d = np.zeros(b - a, dtype="<u2")
+                d[s.e[lo:hi] - a] = 1
+                np.cumsum(d, dtype="<u2", out=d)            # parity survives the uint16 wrap-around
+                d &= 1
+                if lvl:
+                    d ^= 1
+                d <<= c
+                view |= d
+        off += n
+    return out
 
 
 def export_vcd(captures: list, names: list[str], rate: float) -> bytes:

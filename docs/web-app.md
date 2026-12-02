@@ -117,8 +117,8 @@ measured by hovering:
 
 ![20 s RLE capture at 20 MS/s](images/webapp_rle.png)
 
-20 s at 20 MS/s (400 M samples per channel). `.sr` export is refused above 400 M samples in total
-because it stores every sample; use VCD.
+20 s at 20 MS/s (400 M samples per channel). `.sr` and `.bin` export are refused above 400 M
+samples in total because they store every sample; use VCD.
 
 ## Decoders
 
@@ -185,6 +185,13 @@ of signal, so ~72–77 % of the time is recorded, with gaps of ~150–200 ms. Th
 capture is shown in the capture list. Gap-free recording isn't possible: the stream already
 runs at ~40 MB/s, the practical limit of USB 2.0.
 
+With **Capture every N s** set, **Run** instead starts one capture every N seconds (like the
+vendor app's cyclic sampling with a "sampling interval"): the interval counts from the *start*
+of the previous capture, and a capture that takes longer than the interval is followed
+immediately. Between captures the stats line counts down to the next one (`next in 12.3 s`);
+**Stop** (or Cancel) ends the run at once, and a changed interval applies to the wait in
+progress. Coverage is then capture length / interval.
+
 Settings (gear icon) for unattended runs:
 
 | Setting | Effect |
@@ -194,6 +201,7 @@ Settings (gear icon) for unattended runs:
 | **Keep captures: only with UART data** + **UART match** | software serial trigger — keep only captures whose 8N1 UART (channel, baud) contains the text, or hex bytes starting with `0x`. Combine it with a hardware falling-edge trigger on that channel. Can miss data between captures |
 | **Stop continuous run on activity / UART match** | stop as soon as a capture with activity arrives |
 | **Stop after N captures** | stop automatically |
+| **Capture every N s** | continuous runs: start a capture every N seconds (0 / empty = back-to-back, max 86400) |
 | **Captures kept in memory** | ring-buffer size (default 200). Captures are stored as edge lists, so even thousands of typical captures fit in memory |
 | **Sample rate** | 1 MS/s – 1 GS/s (500 MS/s on all 16 channels, 1 GS/s on ≤ 8). Above rate × channels = 320 MS/s captures are buffered on the device and take longer |
 | **Record only visible channels** | the analyzer sends only these channels — less data, faster captures, required for 1 GS/s |
@@ -225,6 +233,7 @@ For long unattended recordings without a browser use [`atk/record.py`](python-li
 | **.csv** | decoded data: capture, wall time, sample, time, decoder, text, value, kind |
 | **.vcd — all captures** | real timing: captures placed at their wall-clock offsets, gaps preserved |
 | **.sr — all captures** | concatenated (gaps removed) |
+| **Raw binary (.bin)** — current / all captures | every sample as a little-endian `uint16`, bit *n* = CH *n+1* (the sigrok logic layout); no header, captures concatenated (gaps removed). The sample rate is in the file name: `atk_<date>-<time>_<N>cap_20MHz_u16le.bin`. Read it with `numpy.fromfile(path, "<u2")` |
 | **Console text** | the console as `.txt` |
 
 ![An exported capture in PulseView](images/pulseview_sr.png)
@@ -281,13 +290,13 @@ All bodies are JSON.
 
 | Method & path | Body | Effect |
 |---------------|------|--------|
-| `GET /api/status` | | state, identity, settings, statistics |
+| `GET /api/status` | | state, identity, settings, statistics; `next_capture_in` = seconds until the next capture while a continuous run pauses for `interval_s` (else `null`) |
 | `POST /api/connect` | `{"allow_atk": true}` | (re)connect and boot |
 | `POST /api/disconnect` | | release the device |
 | `POST /api/capture` | | one capture |
 | `POST /api/start` / `POST /api/stop` | | continuous capture |
 | `POST /api/cancel` | | abort the capture in progress and the continuous run |
-| `POST /api/settings` | any of `rearm`, `keep` (`all`/`activity`/`uart`), `keep_uart` `{ch, baud, data (hex)}`, `keep_channels`, `stop_after`, `stop_on_activity`, `max_captures`, `urbs`, `rle`, `glitch` `{ch: ns}` | update settings |
+| `POST /api/settings` | any of `rearm`, `keep` (`all`/`activity`/`uart`), `keep_uart` `{ch, baud, data (hex)}`, `keep_channels`, `stop_after`, `stop_on_activity`, `interval_s` (0 … 86400 s, 0 = back-to-back), `max_captures`, `urbs`, `rle`, `glitch` `{ch: ns}` | update settings |
 | `POST /api/record` | `{"on": true, "names": [...]}` | start / stop recording |
 
 ### Data
@@ -302,7 +311,7 @@ All bodies are JSON.
 | `GET /api/captures/{id}/stats` | `ch` (comma list, optional) | per-channel statistics (frequency, duty, pulse widths, …) |
 | `GET /api/captures/{id}/edges` | `ch`, `start`, `end`, `limit` | exact edges in a window |
 | `POST /api/captures/{id}/decode` | `{"decoders": [...]}` | annotations (see [python-library.md](python-library.md#decoders)) |
-| `POST /api/export` | `{"fmt": "sr"\|"vcd"\|"csv", "ids": [..] \| "all", "names": [...], "decoders": [...]}` | file download |
+| `POST /api/export` | `{"fmt": "sr"\|"vcd"\|"csv"\|"bin", "ids": [..] \| "all", "names": [...], "decoders": [...]}` | file download |
 | `GET /api/recordings` | | saved sessions |
 | `POST /api/recordings/load` | `{"name": "20261126-233904"}` | load a session into memory |
 

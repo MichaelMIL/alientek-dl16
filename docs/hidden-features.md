@@ -1,7 +1,8 @@
 # Functions in the vendor binary that we don't implement
 
 **Done since this list was made (2026-11-29):** long stream captures, faster streaming on few
-channels, glitch filter, waveform search, and the version display (§5).
+channels, glitch filter, waveform search, the version display (§5), loop with interval and
+raw binary export.
 
 From static analysis of `/opt/apps/atk-logic/ATK-Logic` (disassembly, embedded QML) and the manual,
 2026-11-29. **Nothing here was sent to the device** unless marked *verified*. "Likely" marks a
@@ -48,7 +49,7 @@ state. `fpgaActive` / `fpgaDormancy` might therefore change it (untested).
 |---------|-------------|------------|
 | Long stream captures | stream mode at up to 320 Msample/s over all channels | **done** |
 | Faster streaming on few channels | bandwidth is shared: 50 MS/s on ≤ 6 channels streams | **done** (`protocol.streams`) |
-| Loop with interval | repeat captures with a pause between them | continuous run only, no interval |
+| Loop with interval | repeat captures with a pause between them | **done** (`interval_s` setting: one capture every N s, counted from capture start) |
 | PWM restore on connect | re-sends active PWM settings after reconnecting | no |
 | PWM sweep by editing | duty / frequency change while running | start again with new values |
 
@@ -60,7 +61,7 @@ state. `fpgaActive` / `fpgaDormancy` might therefore change it (untested).
 | Waveform search | find edges / levels across channels within a time range | **done** |
 | Protocol decoders | 208 bundled sigrok-style decoders (CAN, 1-Wire, JTAG, SWD, I²S, USB …) | UART, SPI, I²C |
 | Decoder stacking, table export | decoder on decoder (I²C → EEPROM), export as table | CSV of annotations only |
-| Raw binary export | `saveBinData` | no (`.sr`, `.vcd`, `.csv`) |
+| Raw binary export | `saveBinData` | **done** (`.bin`: uint16 LE per sample, bit n = channel n; `analysis.export_bin`) |
 | Import into a channel | load a file into one channel | no |
 | Session files | `.atkdl` with settings, labels and data | own `.npz` format |
 | Time labels, multi-channel measurements | named markers and measurements that stay | cursors and hover measurement |
