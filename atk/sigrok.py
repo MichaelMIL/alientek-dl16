@@ -17,14 +17,18 @@ decoders (a list of ids) receive the OUTPUT_PYTHON data of the one below.
 """
 from __future__ import annotations
 
-import importlib, os, sys, types, warnings
+import importlib, os, re, sys, types, warnings
 from bisect import bisect_left, bisect_right
 
 import numpy as np
 
+# Searched in this order; a decoder id is taken from the first folder that has it. The
+# standard libsigrokdecode set comes before ATK-Logic's copy (208 decoders, but modified: other
+# row names and extra "ATK signs" annotations), which adds 96 decoders such as MIPI DSI, SDIO.
 SEARCH_PATH = [p for p in (os.environ.get("SIGROKDECODE_DIR"),
                            "/usr/share/libsigrokdecode/decoders",
-                           "/usr/local/share/libsigrokdecode/decoders") if p]
+                           "/usr/local/share/libsigrokdecode/decoders",
+                           "/opt/apps/atk-logic/decoders") if p]
 
 OUTPUT_ANN, OUTPUT_PYTHON, OUTPUT_BINARY, OUTPUT_META, OUTPUT_LOGIC = range(5)
 SRD_CONF_SAMPLERATE = 10000
@@ -72,25 +76,71 @@ def _module():
     return m
 
 
+def _dirs() -> list[str]:
+    out = [p for p in SEARCH_PATH if os.path.isdir(p)]
+    if not out:
+        raise FileNotFoundError("no sigrok decoders found — install libsigrokdecode (e.g. with "
+                                "PulseView) or set SIGROKDECODE_DIR")
+    return out
+
+
 def _decoders_dir() -> str:
-    for p in SEARCH_PATH:
-        if os.path.isdir(p):
-            return p
-    raise FileNotFoundError("no sigrok decoders found — install libsigrokdecode (e.g. with "
-                            "PulseView) or set SIGROKDECODE_DIR")
+    return _dirs()[0]
+
+
+_FOLDERS: dict = {}
+
+
+def _folders(d: str) -> dict:
+    """Decoder id → folder in d (ids can differ from folder names: MIPI_DSI in mipi_dsi/)."""
+    if d not in _FOLDERS:
+        m = {}
+        for f in sorted(os.listdir(d)):
+            p = os.path.join(d, f, "pd.py")
+            if os.path.isfile(p) and f != "common":
+                hit = re.search(r"^\s+id\s*=\s*['\"]([^'\"]+)['\"]",
+                                open(p, encoding="utf-8", errors="replace").read(), re.M)
+                m[hit.group(1) if hit else f] = f
+        _FOLDERS[d] = m
+    return _FOLDERS[d]
+
+
+def _where(pid: str) -> tuple[str, str]:
+    """(folder path, package name) of decoder id pid, first match in SEARCH_PATH order."""
+    for d in _dirs():
+        f = _folders(d).get(pid) or (pid if os.path.isfile(os.path.join(d, pid, "pd.py")) else None)
+        if f:
+            return d, f
+    raise ModuleNotFoundError(f"no sigrok decoder {pid!r}")
 
 
 def _load(pid: str):
-    d = _decoders_dir()
-    if d not in sys.path:
-        sys.path.insert(0, d)
+    d, folder = _where(pid)
     real = sys.modules.get("sigrokdecode")
     if real is None or not hasattr(real, "_atk_shim"):
         sys.modules["sigrokdecode"] = _module()
         sys.modules["sigrokdecode"]._atk_shim = True
+    key = f"_atk_srd_{abs(hash(d)) % 10**8}_{folder}"
+    if key in sys.modules:
+        return sys.modules[key].Decoder
+    # import pd.py as its own module; the decoder's folder (for relative imports such as
+    # "from .lists import *") and its "common" package resolve through sys.path / the package
+    import importlib.util
+    if d not in sys.path:
+        sys.path.append(d)
+    spec = importlib.util.spec_from_file_location(
+        f"{key}_pkg", os.path.join(d, folder, "__init__.py"),
+        submodule_search_locations=[os.path.join(d, folder)])
+    pkg = importlib.util.module_from_spec(spec)
+    sys.modules[f"{key}_pkg"] = pkg
     with warnings.catch_warnings():                       # old escape sequences in some pd.py
         warnings.simplefilter("ignore", SyntaxWarning)
-        mod = importlib.import_module(f"{pid}.pd")
+        spec.loader.exec_module(pkg)
+        pspec = importlib.util.spec_from_file_location(f"{key}_pkg.pd", os.path.join(d, folder, "pd.py"))
+        mod = importlib.util.module_from_spec(pspec)
+        sys.modules[f"{key}_pkg.pd"] = mod
+        pspec.loader.exec_module(mod)
+    sys.modules[key] = mod
     return mod.Decoder
 
 
@@ -110,21 +160,23 @@ def list_decoders() -> list[dict]:
     global _LIST
     if _LIST is not None:
         return _LIST
-    out = []
-    d = _decoders_dir()
-    for pid in sorted(os.listdir(d)):
-        if not os.path.isfile(os.path.join(d, pid, "pd.py")) or pid == "common":
-            continue
-        try:
-            cls = _load(pid)
-        except Exception:                                  # noqa: BLE001 — skip broken decoders
-            continue
-        out.append({"id": cls.id, "name": cls.name, "longname": getattr(cls, "longname", ""),
-                    "inputs": list(getattr(cls, "inputs", [])), "outputs": list(getattr(cls, "outputs", [])),
-                    "channels": [c["id"] for c in cls.channels],
-                    "optional_channels": [c["id"] for c in cls.optional_channels],
-                    "options": {o["id"]: o.get("default") for o in cls.options},
-                    "option_values": {o["id"]: list(o["values"]) for o in cls.options if "values" in o}})
+    out, seen = [], set()
+    for d in _dirs():
+        for pid in _folders(d):
+            if pid in seen:
+                continue
+            seen.add(pid)
+            try:
+                cls = _load(pid)
+            except Exception:                              # noqa: BLE001 — skip broken decoders
+                continue
+            out.append({"id": cls.id, "source": d, "name": cls.name, "longname": getattr(cls, "longname", ""),
+                        "inputs": list(getattr(cls, "inputs", [])), "outputs": list(getattr(cls, "outputs", [])),
+                        "channels": [c["id"] for c in cls.channels],
+                        "optional_channels": [c["id"] for c in cls.optional_channels],
+                        "options": {o["id"]: o.get("default") for o in cls.options},
+                        "option_values": {o["id"]: list(o["values"]) for o in cls.options if "values" in o}})
+    out.sort(key=lambda x: x["id"].lower())
     _LIST = out
     return out
 
@@ -163,6 +215,7 @@ class _Runner:
                     rows[c] = r[1]
             inst._rows = rows
             inst.__init__()
+            self.stack.append(inst)                       # before start(): some decoders put() there
             if hasattr(inst, "metadata"):
                 try:
                     inst.metadata(SRD_CONF_SAMPLERATE, int(rate))
@@ -170,11 +223,12 @@ class _Runner:
                     pass
             if hasattr(inst, "start"):
                 inst.start()
-            self.stack.append(inst)
 
     # --- output -------------------------------------------------------------------------
     def _ann(self, inst, ss, es, data):
         cls_idx, texts = data[0], data[1]
+        if not texts or texts[0] in ("%d", "") or str(texts[0]).startswith("color:"):
+            return
         ann_id = inst.annotations[cls_idx][0] if cls_idx < len(inst.annotations) else str(cls_idx)
         row = inst._rows.get(cls_idx) or (inst.annotations[cls_idx][1] if cls_idx < len(inst.annotations) else "")
         low = ann_id.lower()
@@ -182,7 +236,7 @@ class _Runner:
         kind = "err" if ("err" in low or "warn" in low) else \
             "ctrl" if any(k in low for k in ("bit", "start", "stop", "ack", "idle", "break", "sof", "eof")) \
             or first.endswith(" bit") or first in ("start", "stop", "ack", "nack") else "data"
-        if not self.bits and ("bit" in row.lower() or row.lower() in ("symbols", "raw")):
+        if "atk sign" in row.lower() or (not self.bits and ("bit" in row.lower() or row.lower() in ("symbols", "raw"))):
             return
         stacked = inst is not self.stack[0] and not self.prefix.startswith(inst.name)
         name = f"{inst.name} · {row}" if stacked else row

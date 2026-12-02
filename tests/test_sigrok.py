@@ -50,6 +50,17 @@ def test_protocols_we_lack():
     assert "0x1ba01477" in texts(ann, "DATA") and "IDCODE" in texts(ann, "READ")
 
 
+def test_vendor_only_decoder():
+    """MIPI DSI exists only in ATK-Logic's decoder folder (skipped without it)."""
+    if not any(x["id"] == "MIPI_DSI" for x in G.list_decoders()):
+        print("    (no MIPI_DSI decoder — ATK-Logic not installed)")
+        return
+    d = load("MIPI_DSI_lP.atkdl")
+    ann = G.decode(d.signals, d.rate, "MIPI_DSI", {"D0N": 0, "D0P": 1}, start=84_215_600, end=104_215_600)
+    t = texts(ann, "LPData")
+    assert t[0] == "Escape mode entry" and t[1:4] == ["0x87", "0x39", "0x04"]
+
+
 if __name__ == "__main__":
     if not G.available():
         print("skipped: no sigrok decoders installed")

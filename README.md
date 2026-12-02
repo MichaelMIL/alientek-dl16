@@ -26,7 +26,7 @@ logic analyzer, plus a browser-based analyzer app built on it.
   ~0.65 s, ~72–77 % time coverage).
 * **Decoders** — UART, SPI, I²C, CAN, 1-Wire, WS2812 (NeoPixel) built in, plus every installed
   **sigrok decoder** (100+ incl. SWD, USB PD, Modbus, DHT11, 24xx EEPROM; needs libsigrokdecode,
-  e.g. from PulseView).
+  e.g. from PulseView) and ATK-Logic's extra ones (MIPI DSI, SDIO, …) if it is installed.
 * **Timed runs and export** — continuous capture every N seconds; export to sigrok `.sr`, VCD,
   CSV (decoded data), raw binary (`.bin`, 16-bit samples) or the vendor's `.atkdl`; open `.atkdl`
   sessions from ATK-Logic (examples in `data/vendor_samples/`).

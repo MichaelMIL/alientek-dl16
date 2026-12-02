@@ -120,3 +120,15 @@ anyone who can intercept or redirect that traffic can supply firmware. If the pr
 interrupted between step 3 and 5 the device stays in bootloader mode (identity `b`); the app
 recognises that mode and reports the bootloader version, so it can likely flash it again (untested).
 Our driver refuses to boot a device in that mode.
+
+## 8. Third pass (2026-12-02)
+
+| Finding | Description | Use for us |
+|---------|-------------|------------|
+| ATK-Logic's own decoders | `/opt/apps/atk-logic/decoders`: 208 sigrok decoders, 96 more than libsigrokdecode 0.5.3 (MIPI DSI, MIPI RFFE, SDIO, QSPI, eMMC, TPM, PS/2, SBUS, UFCS, …), modified: Chinese option texts, other row names, an extra **"ATK signs"** row with drawing hints for their UI (colours, sample-point marks) | **done**: `atk.sigrok` adds the 85 that load after the standard set and drops the UI hints; MIPI DSI on the vendor sample decodes |
+| Older `.atkdl` variant | `channel.ini` as `key=value`: `SamplingFrequency`, `SamplingDepth`, `TriggerSamplingDepth`, `CollectDate`, `TriggerDate` (read by `importDataToChannel`) | our reader handles only the current format (no sample file of the old one) |
+| Import a channel from another session | *Import project channel to channel*: copies one channel of another `.atkdl` (same sample rate) into the current capture | not implemented |
+| Exports | raw samples as CSV (header `; Channels (…)`, `; Sample rate:`, `; Sample count:`, `; Sampling time:`, choosable columns), raw `.bin`, decoder table CSV, protocol data, `.atkdl` | we have `.sr`, `.vcd`, `.bin`, decoded CSV, `.atkdl`; no per-sample CSV |
+| Measurements | frequency, period, duty, edge count, time between labels; cross-channel measurement; labels that move together ("vernier linkage") | ours: hover/cursor measurement, stats per channel |
+| Firmware checks on connect | FPGA version ≤ 120 or ≤ 221 on DL16 hardware 1/2 takes a separate path (probably forced update); a DL32 variant uses a channel offset of 8; a second version field (1108 here, compared with 1118) selects how the model name is read | — |
+| USB descriptors | manufacturer "ATK", product "ATK-Logic-Analyzer", serial **"ATK22"** — likely the same on every unit, which is why the vendor binds devices to USB ports | explains our `--device` by USB location |

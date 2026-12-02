@@ -400,7 +400,9 @@ Format: [protocol.md §9](protocol.md#9-atkdl-session-files).
 ## sigrok decoders (`atk.sigrok`)
 
 Runs the protocol decoders of an installed libsigrokdecode (e.g. from PulseView:
-`/usr/share/libsigrokdecode/decoders`, or `$SIGROKDECODE_DIR`) on our captures. libsigrokdecode
+`/usr/share/libsigrokdecode/decoders`, or `$SIGROKDECODE_DIR`) on our captures, plus the extra
+decoders in ATK-Logic's folder (`/opt/apps/atk-logic/decoders`: MIPI DSI, SDIO, QSPI, …) when it is
+installed; the standard ones win where both exist. libsigrokdecode
 embeds its own Python, so `atk.sigrok` is a small pure-Python stand-in for its `sigrokdecode`
 module (API 3: `wait()` conditions, `put()`, `register()`, `samplenum`, `matched`) fed from the
 edge lists. The decoders themselves are not shipped here.

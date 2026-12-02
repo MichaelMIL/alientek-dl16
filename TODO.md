@@ -47,3 +47,12 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
   blocked: needs such a unit
 - [x] ~~**Firmware update**~~ — not planned: unsigned images over plain HTTP, and a failed update
   can brick the device (see docs/hidden-features.md §7)
+
+## From the third binary pass (docs/hidden-features.md §8)
+
+- [x] **ATK-Logic's decoders** — `atk.sigrok` also loads the 85 extra decoders (MIPI DSI, SDIO, …)
+  from the vendor folder, after the standard ones
+- [ ] **Older `.atkdl` variant** — `channel.ini` as `key=value` (`SamplingFrequency`, `SamplingDepth`,
+  …); needs a sample file in that format
+- [ ] **Per-sample CSV export** — like the vendor's (header with channels, rate, count, time)
+- [ ] **Import one channel from another session** (same sample rate) into the current capture
