@@ -45,9 +45,11 @@
         <button data-exp="sr" data-scope="cur">sigrok session (.sr) — PulseView</button>
         <button data-exp="vcd" data-scope="cur">Value change dump (.vcd)</button>
         <button data-exp="csv" data-scope="cur">Decoded data (.csv)</button>
+        <button data-exp="bin" data-scope="cur" title="uint16 little-endian per sample, bit n = CH n+1; the sample rate is in the file name">Raw binary (.bin)</button>
         <div class="menu-h">All captures in memory</div>
         <button data-exp="vcd" data-scope="all">.vcd with real timing (gaps kept)</button>
         <button data-exp="sr" data-scope="all">.sr concatenated</button>
+        <button data-exp="bin" data-scope="all" title="uint16 little-endian per sample, bit n = CH n+1; the sample rate is in the file name">Raw binary (.bin) concatenated</button>
         <button data-exp="csv" data-scope="all">Decoded data (.csv)</button>
         <div class="menu-h">Console</div>
         <button id="expConsole">Console text (.txt)</button>
@@ -197,6 +199,7 @@
         <label>UART match <span class="pwmrow"><input id="setUartCh" type="number" min="1" max="16" title="channel"><input id="setUartBaud" type="number" min="1" title="baud rate"><input id="setUartData" placeholder='text, or hex: 0x68 65' title="text, or hex bytes starting with 0x"></span></label>
         <label class="chk"><input type="checkbox" id="setStopAct"> stop continuous run on activity / UART match</label>
         <label>Stop after N captures <input id="setStopAfter" type="number" min="0" placeholder="0 = never"></label>
+        <label>Capture every N s (continuous) <input id="setInterval" type="number" min="0" max="86400" step="any" placeholder="0 = back-to-back" title="the next capture starts this long after the start of the previous one; captures that take longer are followed immediately"></label>
         <label>Captures kept in memory <input id="setMax" type="number" min="5" max="5000"></label>
       </fieldset>
       <fieldset>

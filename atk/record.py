@@ -1,12 +1,14 @@
 """
 atk.record — headless continuous recording (no browser needed).
 
-Captures back-to-back, saves every capture to data/recordings/<timestamp>/ (same format the
-web app loads via "Recordings"), and optionally prints decoded UART text live.
+Captures back-to-back (or one capture every --interval seconds), saves every capture to
+data/recordings/<timestamp>/ (same format the web app loads via "Recordings"), and optionally
+prints decoded UART text live.
 
   python3 -m atk.record                          # record until Ctrl+C
   python3 -m atk.record --captures 100           # stop after 100 captures
   python3 -m atk.record --minutes 10 --uart 2:115200
+  python3 -m atk.record --interval 60            # one 500 ms capture per minute
   python3 -m atk.record --activity-only --no-save --uart 2:115200   # live serial monitor
 
 Stop the web viewer (python3 -m webapp) first — only one process can own the analyzer.
@@ -24,6 +26,16 @@ from atk import analysis as A
 from atk.recordings import Cap, save_capture, REC_DIR
 
 
+def wait_until(t: float, stop: dict, clock=time.monotonic, sleep=time.sleep, step: float = 0.2) -> bool:
+    """Sleep until clock() >= t in short steps; False if stop["flag"] was set meanwhile."""
+    while not stop["flag"]:
+        left = t - clock()
+        if left <= 0:
+            return True
+        sleep(min(step, left))
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--captures", type=int, default=0, help="stop after N captures (0 = unlimited)")
@@ -33,7 +45,12 @@ def main():
     ap.add_argument("--activity-only", action="store_true", help="only keep captures with edges")
     ap.add_argument("--no-save", action="store_true", help="don't write captures to disk")
     ap.add_argument("--rearm", choices=["fast", "full"], default="fast")
+    ap.add_argument("--interval", type=float, default=0, metavar="SECONDS",
+                    help="start a capture every SECONDS (from the start of the previous one; "
+                         "0 = back-to-back, longer captures are followed immediately)")
     args = ap.parse_args()
+    if not 0 <= args.interval <= 86400:
+        ap.error("--interval must be 0 … 86400 s")
 
     uarts = []
     for u in args.uart:
@@ -55,6 +72,7 @@ def main():
     n = saved = skipped = 0
     line = {u: "" for u in uarts}
     last_end = None
+    next_start = 0.0                            # time.monotonic() of the next capture
 
     with D.ATK(verbose=False, rearm=args.rearm) as dev:
         dev.init()
@@ -65,6 +83,11 @@ def main():
                 break
             if t_end and time.time() >= t_end:
                 break
+            if args.interval:
+                deadline = next_start if not t_end else min(next_start, time.monotonic() + t_end - time.time())
+                if not wait_until(deadline, stop) or (t_end and time.time() >= t_end):
+                    break
+                next_start = time.monotonic() + args.interval     # counted from this capture's start
             try:
                 c = dev.capture()
             except D.ATKError as e:

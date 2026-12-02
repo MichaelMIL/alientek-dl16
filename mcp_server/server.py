@@ -226,7 +226,15 @@ def _normalise(body: dict) -> dict:
         out["rle"] = bool(out["rle"])
     if "trigger_timeout" in out:
         out["trigger_timeout"] = min(3600.0, max(0.5, float(out["trigger_timeout"])))
+    if "interval_s" in out:
+        out["interval_s"] = round(float(out["interval_s"] or 0), 3)
     return out
+
+
+def no_interval(settings: dict) -> dict:
+    """{"interval_s": 0} if the backend has a pause between continuous captures set (tools that
+    run continuously for a while want captures back-to-back), else {}."""
+    return {"interval_s": 0.0} if settings.get("interval_s") else {}
 
 
 async def apply_settings(body: dict, timeout: float = 8.0) -> dict:
@@ -432,7 +440,10 @@ async def analyzer_status() -> str:
                                      f"waits {acq.get('trigger_timeout', 10):g} s" if trig else "none (free-running)"),
              "Glitch filter: " + (", ".join(f"CH{int(c) + 1:02d} ≤ {ns:g} ns" for c, ns in (acq.get("glitch") or {}).items()) or "off"),
              f"PWM outputs: {pwm_txt}",
-             f"Continuous run: {'ON' if st['continuous'] else 'off'} · recording to disk: {st['recording'] or 'off'}",
+             f"Continuous run: {'ON' if st['continuous'] else 'off'}"
+             + (f", next capture in {st['next_capture_in']:.1f} s" if st.get("next_capture_in") else "")
+             + (f" · one capture every {acq['interval_s']:g} s" if acq.get("interval_s") else " · back-to-back")
+             + f" · recording to disk: {st['recording'] or 'off'}",
              f"Captures in memory: {len(caps)}" + (f" (ids {caps[0]['id']}…{caps[-1]['id']})" if caps else ""),
              f"Stats: {s.get('captures', 0)} captures, {s.get('skipped', 0)} skipped, {s.get('errors', 0)} errors"
              + (f", cycle {s['cycle_s']:.2f} s, coverage {s['coverage'] * 100:.0f} %" if s.get("cycle_s") else ""),
@@ -578,15 +589,23 @@ async def pwm_stop(output: int | None = None) -> str:
 
 @mcp.tool()
 async def start_continuous(keep: Literal["all", "activity"] = "all", trigger_channels: list[int] | None = None,
-                           stop_after: int = 0, stop_on_activity: bool = False) -> str:
-    """Start back-to-back captures (≈1.5 per second). keep="activity" discards captures without
-    edges on trigger_channels (all channels if empty). stop_after>0 stops automatically;
-    stop_on_activity stops at the first capture with activity. Captures appear in the web UI."""
+                           stop_after: int = 0, stop_on_activity: bool = False, interval_s: float = 0) -> str:
+    """Start continuous captures: back-to-back (≈1.5 per second) or, with interval_s > 0, one
+    capture every interval_s seconds (counted from the start of the previous capture; a capture
+    that takes longer is followed immediately) — e.g. interval_s=60 to log a slow signal once a
+    minute. keep="activity" discards captures without edges on trigger_channels (all channels if
+    empty). stop_after>0 stops automatically; stop_on_activity stops at the first capture with
+    activity. Captures appear in the web UI."""
+    if not 0 <= interval_s <= 86400:
+        raise ToolError("interval_s must be 0 … 86400")
     await ensure_ready()
     await apply_settings({"keep": keep, "keep_channels": chans_or_all(trigger_channels) if trigger_channels else [],
-                                 "stop_after": stop_after, "stop_on_activity": stop_on_activity})
+                                 "stop_after": stop_after, "stop_on_activity": stop_on_activity,
+                                 "interval_s": interval_s})
     await post("/api/start")
-    return f"Continuous capture started (keep={keep}, stop_after={stop_after or 'never'}, stop_on_activity={stop_on_activity})."
+    return (f"Continuous capture started (keep={keep}, stop_after={stop_after or 'never'}, "
+            f"stop_on_activity={stop_on_activity}, "
+            + (f"one capture every {interval_s:g} s)." if interval_s else "back-to-back)."))
 
 
 @mcp.tool()
@@ -635,7 +654,7 @@ async def wait_for_activity(channels: list[int] | None = None, timeout_s: float 
         return (f"Triggered by the hardware trigger (any edge on CH{want[0] + 1:02d}, "
                 f"{pre_trigger_percent:g} % pre-trigger).\n" + await capture_summary(meta, channels))
     await apply_settings({"keep": "activity", "keep_channels": want if channels else [],
-                                 "stop_after": 0, "stop_on_activity": True})
+                                 "stop_after": 0, "stop_on_activity": True, **no_interval(old)})
     await post("/api/start")
     try:
         meta = await wait_new_capture(last, timeout_s)
@@ -643,7 +662,7 @@ async def wait_for_activity(channels: list[int] | None = None, timeout_s: float 
         await post("/api/stop")
         return f"No activity on {', '.join(f'CH{c + 1:02d}' for c in want) if channels else 'any channel'} within {timeout_s:.0f} s."
     finally:
-        restore = {k: old[k] for k in ("keep", "keep_channels", "stop_after", "stop_on_activity")}
+        restore = {k: old[k] for k in ("keep", "keep_channels", "stop_after", "stop_on_activity", *no_interval(old))}
         await post("/api/stop")
         await apply_settings(restore)
         await settle(restore)
@@ -717,10 +736,11 @@ async def wait_for_uart(channel: int, text: str | None = None, hex_bytes: str | 
     caps = await captures()
     last = caps[-1]["id"] if caps else 0
     restore = {k: old[k] for k in ("keep", "keep_uart", "stop_after", "stop_on_activity", "trigger",
-                                   "trigger_position", "trigger_timeout")}
+                                   "trigger_position", "trigger_timeout", *no_interval(old))}
     try:
         await apply_settings({"keep": "uart", "keep_uart": {"ch": ch0, "baud": baud, "data": data.hex()},
                               "stop_after": 0, "stop_on_activity": True, "trigger": {str(ch0): "F"},
+                              **no_interval(old),
                               "trigger_position": 0.1, "trigger_timeout": min(3600.0, max(0.5, timeout_s))})
         await post("/api/start")
         meta = None
@@ -893,10 +913,12 @@ async def uart_monitor(channel: int, baud: int = 115200, duration_s: float = 5, 
     last = caps[-1]["id"] if caps else 0
     st = await status()
     was_running = st["continuous"]
-    old = {k: st["settings"][k] for k in ("keep", "keep_channels", "stop_after", "stop_on_activity")}
+    old = {k: st["settings"][k] for k in ("keep", "keep_channels", "stop_after", "stop_on_activity",
+                                          *no_interval(st["settings"]))}
     if not was_running:
-        # don't inherit a stop_after / trigger left over from an earlier start_continuous()
-        await apply_settings({"keep": "all", "keep_channels": [], "stop_after": 0, "stop_on_activity": False})
+        # don't inherit a stop_after / trigger / interval left over from an earlier start_continuous()
+        await apply_settings({"keep": "all", "keep_channels": [], "stop_after": 0, "stop_on_activity": False,
+                              **no_interval(st["settings"])})
         await post("/api/start")
     lines, partial, n = [], "", 0
     end = time.monotonic() + duration_s
@@ -1032,11 +1054,13 @@ async def measure(channel: int, time_ms: float, capture_id: int | None = None) -
 # ---------------------------------------------------------------------------
 
 @mcp.tool()
-async def export_capture(path: str, fmt: Literal["sr", "vcd", "csv"] = "sr", capture_id: int | None = None,
+async def export_capture(path: str, fmt: Literal["sr", "vcd", "csv", "bin"] = "sr", capture_id: int | None = None,
                          all_captures: bool = False, uart_channel: int | None = None, uart_baud: int = 115200) -> str:
-    """Save a capture to a file: 'sr' (sigrok/PulseView), 'vcd', or 'csv' (decoded data —
-    give uart_channel/uart_baud). all_captures=True exports every capture in memory (.vcd keeps
-    real timing and gaps). Relative paths are relative to the repository's data/exports/ folder."""
+    """Save a capture to a file: 'sr' (sigrok/PulseView), 'vcd', 'csv' (decoded data —
+    give uart_channel/uart_baud) or 'bin' (raw samples: one little-endian uint16 per sample,
+    bit n = CH n+1, no header — numpy.fromfile(path, '<u2')). all_captures=True exports every
+    capture in memory (.vcd keeps real timing and gaps; .sr/.bin concatenate the samples).
+    Relative paths are relative to the repository's data/exports/ folder."""
     if not os.path.isabs(path):
         path = os.path.join(ROOT, "data", "exports", path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1050,6 +1074,10 @@ async def export_capture(path: str, fmt: Literal["sr", "vcd", "csv"] = "sr", cap
     data = await post_raw("/api/export", {"fmt": fmt, "ids": ids, "decoders": decs})
     with open(path, "wb") as f:
         f.write(data)
+    if fmt == "bin":
+        rate = rate_of(await resolve_capture(None if all_captures else capture_id))
+        return (f"Wrote {len(data):,} bytes ({len(data) // 2:,} samples at {fr(rate)}, uint16 little-endian, "
+                f"bit n = CH n+1) to {path}")
     return f"Wrote {len(data):,} bytes to {path}"
 
 

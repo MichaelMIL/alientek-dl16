@@ -180,6 +180,7 @@ function setStatus(st) {
   $("#btnRecord").classList.toggle("on", !!s.recording);
   $("#btnRecord span").textContent = s.recording ? `Rec ${s.rec_count || 0}` : "Rec";
   $("#btnConnect").textContent = s.state === "ready" || s.state === "capturing" ? "Reconnect" : "Connect";
+  if ("next_capture_in" in st) setNextCapture(s.continuous && s.next_capture_in);
   renderStats(s.stats);
   syncSettingsForm();
   if (!$("#chanList").contains(document.activeElement)) renderChannels();
@@ -208,9 +209,27 @@ function renderStats(st) {
   if (st.captures) p.push(`<b>${st.captures}</b> captures`);
   if (st.cycle_s) p.push(`cycle <b>${st.cycle_s.toFixed(2)} s</b>`);
   if (st.coverage) p.push(`coverage <b>${Math.round(st.coverage * 100)}%</b>`);
+  const left = S.nextAt && S.status.continuous ? (S.nextAt - performance.now()) / 1000 : 0;
+  if (left > 0) p.push(`next in <b>${fmtCountdown(left)}</b>`);
   if (st.skipped) p.push(`skipped ${st.skipped}`);
   if (st.errors) p.push(`<span style="color:var(--err)">errors ${st.errors}</span>`);
   $("#runStats").innerHTML = p.join(" · ");
+}
+
+// continuous run with an interval: count down to the next capture between status messages
+let nextTimer = null;
+function setNextCapture(sec) {
+  S.nextAt = sec > 0 ? performance.now() + sec * 1000 : null;
+  clearInterval(nextTimer);
+  nextTimer = S.nextAt ? setInterval(() => {
+    if (!S.nextAt || performance.now() >= S.nextAt) { clearInterval(nextTimer); nextTimer = null; S.nextAt = null; }
+    renderStats(S.status.stats);
+  }, 200) : null;
+}
+function fmtCountdown(s) {
+  if (s < 60) return `${s.toFixed(1)} s`;
+  const t = Math.ceil(s), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, ss = String(t % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
 $("#btnConnect").onclick = () => post("/api/connect").catch((e) => toast(e.message, "error"));
@@ -1191,6 +1210,7 @@ function syncSettingsForm() {
   $("#setUartCh").value = (ku.ch ?? 1) + 1; $("#setUartBaud").value = ku.baud ?? 115200; $("#setUartData").value = hexToInput(ku.data || "");
   $("#setStopAct").checked = !!st.stop_on_activity;
   $("#setStopAfter").value = st.stop_after || "";
+  $("#setInterval").value = st.interval_s || "";
   $("#setMax").value = st.max_captures || 200;
   const rates = S.status.rates || [];
   const sel = $("#setRate");
@@ -1240,6 +1260,7 @@ function pushSettings() {
     keep_uart: { ch: (+$("#setUartCh").value || 2) - 1, baud: +$("#setUartBaud").value || 115200, data: inputToHex($("#setUartData").value) },
     rearm: $("#setRearm").value, keep: $("#setKeep").value, keep_channels: ch,
     stop_on_activity: $("#setStopAct").checked, stop_after: +$("#setStopAfter").value || 0,
+    interval_s: clamp(+$("#setInterval").value || 0, 0, 86400),
     max_captures: clamp(+$("#setMax").value || 200, 5, 5000) }).catch((e) => toast(e.message, "error"));
 }
 for (const ch of [0, 1]) {
@@ -1247,7 +1268,7 @@ for (const ch of [0, 1]) {
   $(`#pwm${ch}Stop`).onclick = () => post("/api/pwm", { channel: ch, stop: true }).catch((e) => toast(e.message, "error"));
 }
 $("#trigClear").onclick = () => post("/api/settings", { trigger: {} });
-for (const id of ["setRle", "setGlitch", "setUartCh", "setUartBaud", "setUartData", "setTrigPos", "setTrigWait", "setRecVisible", "setRate", "setDurMs", "setThr", "setRearm", "setKeep", "setKeepCh", "setStopAct", "setStopAfter", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
+for (const id of ["setRle", "setGlitch", "setUartCh", "setUartBaud", "setUartData", "setTrigPos", "setTrigWait", "setRecVisible", "setRate", "setDurMs", "setThr", "setRearm", "setKeep", "setKeepCh", "setStopAct", "setStopAfter", "setInterval", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
 $("#acqInfo").onclick = () => $("#btnSettings").click();
 $("#btnSettings").onclick = () => {
   syncSettingsForm();

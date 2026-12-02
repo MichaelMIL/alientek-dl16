@@ -223,6 +223,7 @@ I²C with ACK/NACK), and UART on real captures.
 |----------|--------|
 | `export_sr(captures, names, rate) → bytes` | sigrok session (zip): opens in **PulseView** with sample rate and channel names. Several captures are concatenated (gaps dropped). |
 | `export_vcd(captures, names, rate) → bytes` | Value Change Dump, 10 ns timescale. Captures are placed at their real wall-clock offsets, so **gaps are preserved**. |
+| `export_bin(captures, rate=None) → bytearray` | raw samples: one little-endian `uint16` per sample, bit *n* = channel *n* (as `Capture.samples16()` / sigrok), no header; captures concatenated (gaps dropped), each contributing `min(Signal.n)` samples. Built in chunks from the edge lists, so the only full-size buffer is the result (2 bytes/sample). `rate` checks that all captures use it. Read back with `np.fromfile(path, "<u2")`; channel *c* = `(s >> c) & 1` |
 | `export_csv(rows) → bytes` | decoded data, rows of `(capture, wall_time, sample, time_s, decoder, text, value, kind)` |
 
 ---
@@ -260,13 +261,14 @@ t, sigs = load_capture_file("data/recordings/20261126-233904/cap_000001.npz")
 
 ## `atk.record` — headless recorder
 
-Records back-to-back captures without a browser, saves them as a recording, and can print
-decoded UART text live.
+Records back-to-back captures (or one every `--interval` seconds) without a browser, saves
+them as a recording, and can print decoded UART text live.
 
 ```bash
 python3 -m atk.record                                  # record until Ctrl+C
 python3 -m atk.record --captures 100                   # stop after 100 captures
 python3 -m atk.record --minutes 10 --uart 2:115200     # print CH02 UART while recording
+python3 -m atk.record --interval 60 --minutes 1440     # one capture per minute for a day
 python3 -m atk.record --activity-only --no-save --uart 2:115200   # live serial monitor
 ```
 
@@ -274,6 +276,7 @@ python3 -m atk.record --activity-only --no-save --uart 2:115200   # live serial 
 |--------|---------|
 | `--captures N` | stop after N captures |
 | `--minutes M` | stop after M minutes |
+| `--interval S` | start a capture every S seconds, counted from the start of the previous one (0 = back-to-back; a capture that takes longer is followed immediately) |
 | `--uart CH:BAUD` | decode UART on channel CH (1–16) and print lines (repeatable) |
 | `--activity-only` | discard captures without any edges |
 | `--no-save` | don't write to `data/recordings/` |

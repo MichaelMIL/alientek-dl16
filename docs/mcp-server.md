@@ -93,7 +93,7 @@ start of the capture**. `capture_id` defaults to the newest capture.
 | `set_trigger(conditions, position_percent=10, wait_s=10)` / `clear_trigger()` | hardware trigger, e.g. `{"2": "F"}` = CH02 falling (R, F, C, 1, 0; all must hold) |
 | `pwm_start(output, freq_hz, duty_percent)` / `pwm_stop(output)` | drive PWM0 / PWM1 (1 Hz – 20 MHz) |
 | `capture(channels=None)` | one capture of all 16 channels + an activity summary |
-| `start_continuous(keep, trigger_channels, stop_after, stop_on_activity)` | back-to-back captures with optional software trigger |
+| `start_continuous(keep, trigger_channels, stop_after, stop_on_activity, interval_s)` | back-to-back captures (or one every `interval_s` seconds) with optional software trigger |
 | `stop_continuous()` | stop a continuous run |
 | `wait_for_activity(channels=None, timeout_s=30, mode="auto", pre_trigger_percent=10)` | catch an event you are about to cause: for one channel the analyzer's **hardware trigger** (any edge, exact position); for several channels continuous captures until one has edges |
 | `wait_for_uart(channel, text or hex_bytes, baud=115200, timeout_s=30)` | software serial trigger: capture until the UART contains the bytes, report where; hardware start-bit trigger with 10 % pre-trigger. Can miss data between captures |
@@ -117,7 +117,7 @@ start of the capture**. `capture_id` defaults to the newest capture.
 
 | Tool | What it does |
 |------|--------------|
-| `export_capture(path, fmt, capture_id, all_captures, uart_channel, uart_baud)` | write `.sr` (PulseView), `.vcd` or decoded `.csv`; relative paths go to `exports/` |
+| `export_capture(path, fmt, capture_id, all_captures, uart_channel, uart_baud)` | write `.sr` (PulseView), `.vcd`, decoded `.csv` or raw `.bin` (uint16 LE per sample, bit n = CH n+1); relative paths go to `exports/` |
 | `recording(on)` | save every new capture to `data/recordings/` |
 | `list_recordings()` / `load_recording(name)` | browse and load saved sessions |
 | `clear_captures()` | empty the in-memory capture list |
