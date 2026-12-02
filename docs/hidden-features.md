@@ -133,3 +133,35 @@ Our driver refuses to boot a device in that mode.
 | Measurements | frequency, period, duty, edge count, time between labels; cross-channel measurement; labels that move together ("vernier linkage") | ours: hover/cursor measurement, stats per channel |
 | Firmware checks on connect | FPGA version ≤ 120 or ≤ 221 on DL16 hardware 1/2 takes a separate path (probably forced update); a DL32 variant uses a channel offset of 8; a second version field (1108 here, compared with 1118) selects how the model name is read | — |
 | USB descriptors | manufacturer "ATK", product "ATK-Logic-Analyzer", serial **"ATK22"** — likely the same on every unit, which is why the vendor binds devices to USB ports | explains our `--device` by USB location |
+
+## 9. Firmware images (downloaded 2026-12-02)
+
+The update files are public: `http://47.111.11.73/ATK-Prod/ATK-Logic/<file>`. The server now
+**redirects to `https://www.openedv.com/ATK-Prod/ATK-Logic/`** (ALIENTEK's forum site), so today the
+download is HTTPS. Whether this ATK-Logic version follows that redirect is not verified (Qt 5 does
+not by default). The version files are per language: `Version_Hardware_2_en_US.txt` (DL16 hardware
+version 2), `Version_Hardware_en_US.txt` (hardware 1), `Version_Hardware_DL32_en_US.txt`.
+
+| File | Version | Date | Note | SHA-256 (start) |
+|------|---------|------|------|-----------------|
+| `logic_mcu.atk` (= `logic_mcu_2.atk`) | MCU 19 | | 30 424 B | `49407d712157bbea` |
+| `logic_fpga.atk` | FPGA 222 (hardware 2, **our unit**) | 2025-04-28 | "Support roll mode" | `009bca1d7ffb401d` |
+| `logic_fpga_2.atk` | FPGA 119 | 2023-12-14 | "Modify the internal impedance value of DDR" | `9e6ac03e749f6667` |
+| `logic_fpga_dl32.atk` | DL32: MCU 10, FPGA 134 | 2024-11-05 | "Fixed inaccurate tick marks in buffer stream" | `a4e3680c0d5f03f9` |
+
+(Hardware 1 lists FPGA 121, also "Support roll mode".) The files are not in this repository.
+
+* **MCU image: encrypted.** Entropy 7.9 bit/byte; it decodes as RISC-V or ARM Thumb no better
+  than random data and contains no return instructions. It repeats with a period of 4 bytes (a
+  table of even addresses around 0x0003C000 shows through), but a repeating XOR key does not
+  decrypt it. The device's bootloader decrypts it while flashing; without that bootloader (it
+  stays in the chip) the code can't be read. USB VID 0x1a86 is WCH, so the MCU is probably a WCH
+  CH32 part.
+* **FPGA image: unrecognised format.** Mostly zero bytes with single bits set, like a
+  configuration bitstream, but no sync word of Xilinx, Gowin, Lattice, Anlogic or Altera, also not
+  under any single-byte XOR. Recovering logic (e.g. what "sleep" switches off) from it is not
+  practical.
+* **Roll mode on the DL16:** FPGA 222 brings "Support roll mode" for the DL16, and in ATK-Logic's
+  UI the line that disabled the *Roll* button on non-DL32 devices is commented out
+  (`// disableButton: sessionSeries_===1?"":button4`). The manual's "DL32 only" predates this.
+  Roll is collect type 3, i.e. the second trailer byte of the `0x12` trigger command (§1).

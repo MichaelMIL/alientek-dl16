@@ -58,3 +58,12 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
 - [x] **Per-sample CSV export** — ATK-Logic's layout, one row per change (web app, MCP `samples`)
 - [x] **Import one channel from another session** — copy a channel between captures of the same
   rate, aligned at the start or at the triggers (web app Recordings dialog, MCP `copy_channel`)
+
+## From the firmware images (docs/hidden-features.md §9)
+
+- [ ] **Roll mode on the DL16 Plus** — FPGA 222 added it ("Support roll mode") and ATK-Logic no
+  longer hides it for the DL16: try the second `0x12` trailer byte = 1 (collect type 3, buffer off)
+  and decode the stream it sends
+- [ ] **What sleep (`0a 87 00`) does besides the LED** — test on hardware: does it stop running
+  PWM outputs, do captures work without a wake first, are settings kept (the firmware images can't
+  answer it: MCU encrypted, FPGA bitstream unreadable)
