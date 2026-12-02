@@ -286,7 +286,10 @@ Verified on the DL16 Plus, 2026-11-29. Same frames, but each channel's payload i
   same noise (edges within 1–2 samples of each other). Their lengths differed by 475 688 samples.
   The most common edge offset was exactly that difference, and it stayed constant across the
   capture. 60 % of edges matched within 3 samples when aligned at the end, 0.4 % when aligned at
-  the start.
+  the start. Repeated with one 20 MHz PWM (30 % duty) wired to two channels, which also filled the
+  memory (1.12 G samples at 500 MS/s). Their lengths differed by 8 584 samples. Aligned at the
+  end, 99.5 % of edges coincided exactly, in every quarter of the capture; aligned at the start,
+  0 %.
 * Worst case is 2 bytes per 8 samples, i.e. fast signals take twice the space.
 
 ## 8. Unknowns
