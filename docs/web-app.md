@@ -246,7 +246,11 @@ For long unattended recordings without a browser use [`atk/record.py`](python-li
 
 ## Export
 
-**Export → ATK-Logic session (.atkdl)** writes the current capture in the vendor's format.
+**Export → ATK-Logic session (.atkdl)** writes the current capture in the vendor's format;
+**Export → Samples (.csv)** writes one row per change of any channel in ATK-Logic's CSV layout
+(`; Sample rate:` … header, `SystemTime, Time(s), CH…`). The **Recordings** dialog can also copy a
+channel from another capture with the same sample rate into the shown one, aligned at the start or
+at the triggers of imported files (the vendor's *import project channel to channel*).
 **Recordings → Open .atkdl file…** opens a vendor session as a new capture, adds its decoders
 (UART, I²C, SPI, CAN, WS2812) and puts cursor A on its trigger. The vendor's examples are in
 `data/vendor_samples/`.
@@ -322,6 +326,7 @@ All bodies are JSON.
 | `POST /api/disconnect` | | release the device |
 | `POST /api/capture` | | one capture |
 | `POST /api/start` / `POST /api/stop` | | continuous capture |
+| `POST /api/captures/{id}/copy_channel` | `from_capture`, `from_ch`, `to_ch`, `align` (`start`/`trigger`), `from_trigger`, `to_trigger` | copy a channel from another capture (same rate) |
 | `GET /api/sigrok/decoders` | | installed sigrok decoders: id, name, inputs/outputs, channels, options |
 | `POST /api/import?name=` | body: `.atkdl` file | open it as a new capture; returns id, rate, samples, trigger, decoders |
 | `POST /api/cancel` | | abort the capture in progress and the continuous run |

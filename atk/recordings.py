@@ -27,12 +27,13 @@ def filter_signals(signals: list, glitch: dict, rate: int) -> list:
 
 
 class Cap:
-    __slots__ = ("id", "t", "raw", "_view", "glitch", "seq", "gap_ms", "session", "rate", "enabled", "truncated")
+    __slots__ = ("id", "t", "raw", "_view", "glitch", "seq", "gap_ms", "session", "rate", "enabled", "truncated", "trigger")
 
     def __init__(self, id, t, signals, seq, gap_ms=None, session=None, rate=RATE, enabled=None,
                  truncated=False):
         self.id, self.t, self.raw, self.seq = id, t, signals, seq
         self.glitch, self._view = {}, None
+        self.trigger = None                      # trigger sample, if known (imported files)
         self.gap_ms, self.session, self.rate = gap_ms, session, int(rate)
         self.truncated = bool(truncated)          # RLE capture cut short by a full device memory
         self.enabled = list(range(len(signals))) if enabled is None else [int(c) for c in enabled]
@@ -54,7 +55,7 @@ class Cap:
                 "l0": [s.l0 for s in self.signals],
                 "high": [round(s.high_fraction(), 4) if s.nedges else s.l0 for s in self.signals],
                 "session": self.session, "enabled": self.enabled,
-                "truncated": self.truncated}
+                "truncated": self.truncated, "trigger": self.trigger}
 
 
 def save_capture(dirpath: str, cap: Cap):

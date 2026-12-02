@@ -1093,12 +1093,13 @@ async def measure(channel: int, time_ms: float, capture_id: int | None = None) -
 # ---------------------------------------------------------------------------
 
 @mcp.tool()
-async def export_capture(path: str, fmt: Literal["sr", "vcd", "csv", "bin", "atkdl"] = "sr", capture_id: int | None = None,
+async def export_capture(path: str, fmt: Literal["sr", "vcd", "csv", "bin", "atkdl", "samples"] = "sr", capture_id: int | None = None,
                          all_captures: bool = False, uart_channel: int | None = None, uart_baud: int = 115200) -> str:
     """Save a capture to a file: 'sr' (sigrok/PulseView), 'vcd', 'csv' (decoded data —
     give uart_channel/uart_baud) or 'bin' (raw samples: one little-endian uint16 per sample,
     bit n = CH n+1, no header — numpy.fromfile(path, '<u2')) or 'atkdl' (session file the
-    vendor software ATK-Logic opens; one capture). all_captures=True exports every
+    vendor software ATK-Logic opens; one capture) or 'samples' (CSV with one row per change of any
+    channel, ATK-Logic's layout). all_captures=True exports every
     capture in memory (.vcd keeps real timing and gaps; .sr/.bin concatenate the samples).
     Relative paths are relative to the repository's data/exports/ folder."""
     if not os.path.isabs(path):
@@ -1172,6 +1173,24 @@ async def import_atkdl(path: str) -> str:
     if not r["decoders"]:
         out.append("The file has no decoder that this tool supports.")
     return "\n".join(out) + "\n" + await capture_summary(meta)
+
+
+@mcp.tool()
+async def copy_channel(from_capture_id: int, from_channel: int, to_channel: int,
+                       to_capture_id: int | None = None, align: Literal["start", "trigger"] = "start") -> str:
+    """Copy a channel (1-16) of one capture into a channel of another (default: the newest) with
+    the same sample rate — e.g. combine an opened .atkdl file with a live capture. align
+    "trigger" lines up the files' trigger points (known for imported .atkdl files)."""
+    src = await resolve_capture(from_capture_id)
+    dst = await resolve_capture(to_capture_id)
+    body = {"from_capture": src["id"], "from_ch": ch_ok(from_channel), "to_ch": ch_ok(to_channel), "align": align}
+    if align == "trigger":
+        if src.get("trigger") is None or dst.get("trigger") is None:
+            raise ToolError("align='trigger' needs both captures to have a known trigger point")
+        body.update(from_trigger=src["trigger"], to_trigger=dst["trigger"])
+    r = await post(f"/api/captures/{dst['id']}/copy_channel", body)
+    return (f"Capture {dst['id']} CH{to_channel:02d} ← capture {src['id']} CH{from_channel:02d} "
+            f"({r['edges']} edges)\n" + await capture_summary(await resolve_capture(dst["id"]), [to_channel]))
 
 
 @mcp.tool()

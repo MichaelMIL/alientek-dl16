@@ -118,9 +118,10 @@ start of the capture**. `capture_id` defaults to the newest capture.
 
 | Tool | What it does |
 |------|--------------|
-| `export_capture(path, fmt, capture_id, all_captures, uart_channel, uart_baud)` | write `.sr` (PulseView), `.atkdl` (ATK-Logic), `.vcd`, decoded `.csv` or raw `.bin` (uint16 LE per sample, bit n = CH n+1); relative paths go to `exports/` |
+| `export_capture(path, fmt, capture_id, all_captures, uart_channel, uart_baud)` | write `.sr` (PulseView), `.atkdl` (ATK-Logic), `samples` (per-change CSV), `.vcd`, decoded `.csv` or raw `.bin` (uint16 LE per sample, bit n = CH n+1); relative paths go to `exports/` |
 | `recording(on)` | save every new capture to `data/recordings/` |
 | `list_recordings()` / `load_recording(name)` | browse and load saved sessions |
+| `copy_channel(from_capture_id, from_channel, to_channel, to_capture_id, align)` | copy a channel from another capture (same rate), e.g. from an opened `.atkdl` file; `align="trigger"` lines up the trigger points |
 | `list_sigrok_decoders(search)` | installed sigrok decoders with channels and options |
 | `sigrok_decode(decoders, channels, options, capture_id, start_ms, end_ms, show_bits, limit)` | run a sigrok decoder or stack, e.g. `["uart", "modbus"]` with `{"rx": 2}` and `{"baudrate": "9600"}` |
 | `import_atkdl(path)` | open an ATK-Logic session file and decode it with its stored decoders (vendor examples: `data/vendor_samples/`) |

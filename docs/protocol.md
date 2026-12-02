@@ -321,6 +321,7 @@ The vendor software saves sessions as zip archives (worked out from its sample f
 | Member | Content |
 |--------|---------|
 | `<ch>/0-<k>.bin` | block *k* of channel *ch*: 1 MiB of packed samples, LSB = earliest, i.e. samples k·8 Mi … (k+1)·8 Mi − 1. **Blocks without an edge are left out**; they continue the surrounding level. The last block is padded with the last level |
+| `channel.ini` (root) | `key=value`: `SessionName`, `SamplingFrequency` (**kHz**), `SamplingDepth` (planned), `TriggerSamplingDepth` (pre-trigger samples), `Decodes` (ids of the decoder files), optional `CollectDate` / `TriggerDate` (`yyyy-MM-dd hh:mm:ss.zzz`), `GlitchRemoval`, `MaxUnitRecord` |
 | `<ch>/channel.ini` | `Channel <ch>` (name), a number (0 or 2), the **sample count**, then 320 lines `0,0` |
 | `set.ini` | `[DL16 Plus]` section: `channelsSet` (enable, trigger per channel), `settingData` (`setHz` sample rate, `setTime` ms, `thresholdLevel` V, `triggerPosition` %, `isBuffer`, `RLE`), PWM, colours |
 | `vernier.ini` | markers: `Trigger,<colour>,<position in ns>,` |

@@ -52,7 +52,9 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
 
 - [x] **ATK-Logic's decoders** — `atk.sigrok` also loads the 85 extra decoders (MIPI DSI, SDIO, …)
   from the vendor folder, after the standard ones
-- [ ] **Older `.atkdl` variant** — `channel.ini` as `key=value` (`SamplingFrequency`, `SamplingDepth`,
-  …); needs a sample file in that format
-- [ ] **Per-sample CSV export** — like the vendor's (header with channels, rate, count, time)
-- [ ] **Import one channel from another session** (same sample rate) into the current capture
+- [x] ~~**Older `.atkdl` variant**~~ — there is none: the `key=value` keys are in the root
+  `channel.ini` (rate in kHz, pre-trigger, decoder ids, dates). Now read, and written by our export
+  (the vendor app probably needs it to open our files; still not opened in ATK-Logic itself)
+- [x] **Per-sample CSV export** — ATK-Logic's layout, one row per change (web app, MCP `samples`)
+- [x] **Import one channel from another session** — copy a channel between captures of the same
+  rate, aligned at the start or at the triggers (web app Recordings dialog, MCP `copy_channel`)

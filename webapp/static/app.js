@@ -290,6 +290,22 @@ $("#chActive").onclick = () => {
 const validCh = (v) => v !== "" && v != null && +v >= 0 && +v < NCH;
 const enabledDecoders = () => UI.decoders.filter((d) => d.enabled);
 const decColor = (d) => d.color || DEC_COLORS[d.type] || "#888";
+function fillCopyChannel() {
+  const caps = S.caps.filter((c) => c.id !== S.capId && (!S.cap || c.rate === S.cap.rate));
+  $("#cpFromCap").innerHTML = "";
+  for (const c of caps) $("#cpFromCap").append(el("option", { value: c.id }, `#${c.seq} ${c.session || fmtWall(c.t)}`));
+  for (const id of ["#cpFromCh", "#cpToCh"]) { $(id).innerHTML = ""; UI.names.forEach((n, i) => $(id).append(el("option", { value: i }, n))); }
+  $("#cpGo").disabled = !caps.length || !S.capId;
+}
+$("#cpGo").onclick = async () => {
+  try {
+    const src = S.caps.find((c) => c.id === +$("#cpFromCap").value);
+    const body = { from_capture: src.id, from_ch: +$("#cpFromCh").value, to_ch: +$("#cpToCh").value, align: $("#cpAlign").value };
+    if (body.align === "trigger") { body.from_trigger = src.trigger ?? 0; body.to_trigger = S.cap.trigger ?? 0; }
+    const r = await post(`/api/captures/${S.capId}/copy_channel`, body);
+    toast(`copied: ${r.edges} edges`, "ok");
+  } catch (e) { toast(e.message, "error"); }
+};
 $("#recOpenFile").onclick = () => $("#recFile").click();
 $("#recFile").onchange = async (e) => {
   const f = e.target.files[0]; e.target.value = ""; if (!f) return;
@@ -1385,6 +1401,7 @@ $("#btnTheme").onclick = cycleTheme;
 
 // recordings
 $("#btnRecordings").onclick = async () => {
+  fillCopyChannel();
   const box = $("#recList"); box.innerHTML = "<div class='muted'>loading…</div>";
   $("#dlgRec").showModal();
   try {

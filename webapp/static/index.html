@@ -47,6 +47,7 @@
         <button data-exp="csv" data-scope="cur">Decoded data (.csv)</button>
         <button data-exp="bin" data-scope="cur" title="uint16 little-endian per sample, bit n = CH n+1; the sample rate is in the file name">Raw binary (.bin)</button>
         <button data-exp="atkdl" data-scope="cur" title="session file of the vendor software">ATK-Logic session (.atkdl)</button>
+        <button data-exp="samples" data-scope="cur" title="one row per change of any channel; ATK-Logic's CSV layout">Samples (.csv)</button>
         <div class="menu-h">All captures in memory</div>
         <button data-exp="vcd" data-scope="all">.vcd with real timing (gaps kept)</button>
         <button data-exp="sr" data-scope="all">.sr concatenated</button>
@@ -254,6 +255,8 @@
     <h3>Recordings</h3>
     <p class="muted small">Sessions saved with <b>Rec</b> (folder <code>recordings/</code>). Loading replaces the captures in memory.</p>
     <div id="recList" class="reclist"></div>
+    <p class="muted small" style="margin:12px 0 4px">Copy a channel from another capture into the shown one (same sample rate) — e.g. from an opened .atkdl file:</p>
+    <div class="pwmrow"><select id="cpFromCap" title="source capture"></select><select id="cpFromCh" title="source channel"></select><span class="muted">→</span><select id="cpToCh" title="channel of the shown capture"></select><select id="cpAlign" title="alignment"><option value="start">align starts</option><option value="trigger">align triggers</option></select><button type="button" class="mini" id="cpGo">copy</button></div>
     <div class="dlg-actions"><button type="button" class="ghost" id="recOpenFile" title="ATK-Logic session file — opens as a new capture, with its decoders">Open .atkdl file…</button><input type="file" id="recFile" accept=".atkdl" hidden><span class="sp"></span><button value="ok" class="ghost">Close</button></div>
   </form>
 </dialog>

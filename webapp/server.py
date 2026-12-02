@@ -547,6 +547,7 @@ class Server:
         r.add_get(r"/api/captures/{id:\d+}/find", self.h_find)
         r.add_post("/api/export", self.h_export)
         r.add_post("/api/import", self.h_import)
+        r.add_post(r"/api/captures/{id:\d+}/copy_channel", self.h_copy_channel)
         r.add_get("/api/sigrok/decoders", self.h_sigrok)
         r.add_get("/api/recordings", self.h_recordings)
         r.add_post("/api/recordings/load", self.h_rec_load)
@@ -685,11 +686,11 @@ class Server:
             raise web.HTTPBadRequest(text="no captures")
         stamp = datetime.fromtimestamp(caps[0].t).strftime("%Y%m%d-%H%M%S")
         rate = caps[0].rate
-        if fmt not in ("sr", "vcd", "csv", "bin", "atkdl"):
-            raise web.HTTPBadRequest(text=f"unknown export format {fmt!r} (sr, vcd, csv, bin, atkdl)")
+        if fmt not in ("sr", "vcd", "csv", "bin", "atkdl", "samples"):
+            raise web.HTTPBadRequest(text=f"unknown export format {fmt!r} (sr, vcd, csv, bin, atkdl, samples)")
         if fmt == "atkdl" and len(caps) != 1:
             raise web.HTTPBadRequest(text=".atkdl holds one capture — export the current capture")
-        if fmt in ("sr", "vcd", "bin") and any(c.rate != rate for c in caps):
+        if fmt in ("sr", "vcd", "bin", "samples") and any(c.rate != rate for c in caps):
             raise web.HTTPBadRequest(text="captures use different sample rates — export them separately")
 
         if fmt in ("sr", "bin") and sum(c.signals[0].n for c in caps) > MAX_SR_SAMPLES:
@@ -703,10 +704,12 @@ class Server:
                 return A.export_vcd(caps, names, rate), "text/plain", "vcd"
             if fmt == "bin":
                 return A.export_bin(caps, rate), "application/octet-stream", "bin"
+            if fmt == "samples":
+                return A.export_samples_csv(caps, names, rate), "text/csv", "csv"
             if fmt == "atkdl":
                 buf = io.BytesIO()
                 c = caps[0]
-                K.write_atkdl(buf, c.signals, c.rate, c.enabled, [n if n else "" for n in names])
+                K.write_atkdl(buf, c.signals, c.rate, c.enabled, [n if n else "" for n in names], t=c.t)
                 return buf.getvalue(), "application/zip", "atkdl"
             if fmt == "csv":
                 rows = []
@@ -716,13 +719,43 @@ class Server:
                                      a["row"], a["text"], a.get("val"), a["kind"]))
                 return A.export_csv(rows), "text/csv", "csv"
             raise ValueError(fmt)
-        data, ctype, ext = await self.run_blocking(work)
+        try:
+            data, ctype, ext = await self.run_blocking(work)
+        except ValueError as e:
+            raise web.HTTPBadRequest(text=str(e))
         fname = f"atk_{stamp}_{len(caps)}cap.{ext}"
         if fmt == "bin":     # no room for metadata in the file: rate in the name, 16 channels × uint16 LE
             r = f"{rate / 1e9:g}GHz" if rate >= 1e9 else f"{rate / 1e6:g}MHz" if rate >= 1e6 else f"{rate / 1e3:g}kHz"
             fname = f"atk_{stamp}_{len(caps)}cap_{r}_u16le.bin"
         return web.Response(body=data, content_type=ctype,
                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+    async def h_copy_channel(self, req):
+        """Copy a channel of another capture into this one: {from_capture, from_ch, to_ch,
+        align: "start" | "trigger" (needs from_trigger/to_trigger samples)}. Same sample rate."""
+        dst = self.store.get(int(req.match_info["id"]))
+        b = await req.json()
+        try:
+            src = self.store.get(int(b["from_capture"]))
+            fc, tc = int(b["from_ch"]), int(b["to_ch"])
+            if src.rate != dst.rate:
+                raise ValueError(f"sample rates differ ({src.rate / 1e6:g} vs {dst.rate / 1e6:g} MHz)")
+            if not (0 <= fc < D.NCH and 0 <= tc < D.NCH):
+                raise ValueError("channels must be 0 … 15")
+            shift = int(b.get("to_trigger", 0)) - int(b.get("from_trigger", 0)) if b.get("align") == "trigger" else 0
+        except (KeyError, ValueError, TypeError) as e:
+            raise web.HTTPBadRequest(text=f"bad request: {e}")
+        n = dst.raw[0].n
+        with self.store.lock:
+            dst.raw[tc] = A.copy_channel(src.raw[fc], n, shift)
+            if tc not in dst.enabled:
+                dst.enabled = sorted(dst.enabled + [tc])
+            dst.set_glitch(self.store.glitch)
+            self.store.decode_cache = type(self.store.decode_cache)(
+                (k, v) for k, v in self.store.decode_cache.items() if k[0] != dst.id)
+        self.log(f"capture {dst.id}: CH{tc + 1:02d} ← capture {src.id} CH{fc + 1:02d}")
+        self.publish({"type": "reload", "keep": True, "captures": [c.meta() for c in self.store.all()]})
+        return web.json_response({"ok": True, "edges": dst.raw[tc].nedges})
 
     async def h_sigrok(self, req):
         """Installed sigrok decoders (id, name, channels, options) for the decoder editor."""
@@ -739,7 +772,8 @@ class Server:
             f = await self.run_blocking(K.read_atkdl, body)
         except (ValueError, KeyError, OSError, __import__("zipfile").BadZipFile) as e:
             raise web.HTTPBadRequest(text=f"not a readable .atkdl file: {e}")
-        cap, dropped = self.store.add(time.time(), f.signals, self.store.next_id, None, name, f.rate, f.enabled)
+        cap, dropped = self.store.add(f.t or time.time(), f.signals, self.store.next_id, None, name, f.rate, f.enabled)
+        cap.trigger = f.trigger_sample
         self.log(f"imported {name}: {f.signals[0].n / f.rate:g} s at {f.rate / 1e6:g} MHz")
         self.publish({"type": "capture", "cap": cap.meta(), "dropped": dropped,
                       "stats": self.worker.stats, "rec_count": self.worker.rec_count})

@@ -7,6 +7,10 @@ An .atkdl file is a zip archive:
                         i.e. samples k·8 Mi … (k+1)·8 Mi − 1. Blocks without an edge may be
                         left out; they continue the level around them.
     <ch>/channel.ini    "Channel <ch>", a number, the sample count, then 320 lines "0,0"
+    channel.ini         session (root): SessionName, SamplingFrequency (kHz), SamplingDepth
+                        (planned), TriggerSamplingDepth (pre-trigger samples), Decodes (ids of the
+                        decoder files, ";"-separated), optional CollectDate / TriggerDate
+                        ("yyyy-MM-dd hh:mm:ss.zzz"), GlitchRemoval, MaxUnitRecord
     set.ini             [DL16 Plus] section: channelsSet (enable, trigger) and settingData
                         (setHz = sample rate, setTime = ms, thresholdLevel, triggerPosition, …)
     vernier.ini         markers: "Trigger,<colour>,<position in ns>,"
@@ -16,7 +20,8 @@ Format worked out from the vendor's sample files (/opt/apps/atk-logic/test).
 """
 from __future__ import annotations
 
-import io, json, re, zipfile
+import io, json, re, time, zipfile
+from datetime import datetime
 
 import numpy as np
 
@@ -32,8 +37,11 @@ class AtkdlFile:
 
     def __init__(self, rate: int, signals: list, enabled: list[int], names: list[str],
                  threshold_v: float | None = None, trigger_ns: int | None = None,
-                 decoders: list[dict] | None = None, settings: dict | None = None):
+                 decoders: list[dict] | None = None, settings: dict | None = None,
+                 session: dict | None = None, t: float | None = None):
         self.rate, self.signals, self.enabled, self.names = rate, signals, enabled, names
+        self.session = session or {}            # root channel.ini (key=value)
+        self.t = t                              # capture time (CollectDate), Unix seconds
         self.threshold_v, self.trigger_ns = threshold_v, trigger_ns
         self.decoders = decoders or []          # sigrok decoder settings as stored by ATK-Logic
         self.settings = settings or {}          # settingData from set.ini
@@ -104,9 +112,22 @@ def read_atkdl(src) -> AtkdlFile:
     names = z.namelist()
     st = z.read("set.ini").decode("utf-8", "replace") if "set.ini" in names else ""
     sd = json.loads(_ini_value(st, "settingData") or "{}")
-    rate = int(sd.get("setHz") or 0)
+    session = {}
+    if "channel.ini" in names:                      # root channel.ini: key=value lines
+        for line in z.read("channel.ini").decode("utf-8", "replace").splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                session[k.strip()] = v.strip()
+    rate = int(sd.get("setHz") or 0) or int(float(session.get("SamplingFrequency") or 0) * 1000)
     if rate <= 0:
-        raise ValueError("set.ini has no sample rate (settingData.setHz)")
+        raise ValueError("no sample rate (set.ini settingData.setHz / channel.ini SamplingFrequency)")
+    when = None
+    for key in ("CollectDate", "TriggerDate"):
+        try:
+            when = datetime.strptime(session[key], "%Y-%m-%d %H:%M:%S.%f").timestamp()
+            break
+        except (KeyError, ValueError):
+            pass
     chset = json.loads(_ini_value(st, "channelsSet") or "[]")
     sigs, ch_names = [], []
     for ch in range(NCH):
@@ -137,8 +158,10 @@ def read_atkdl(src) -> AtkdlFile:
             except ValueError:
                 pass
     thr = sd.get("thresholdLevel")
+    if trig is None and session.get("TriggerSamplingDepth", "").isdigit() and int(session["TriggerSamplingDepth"]):
+        trig = int(int(session["TriggerSamplingDepth"]) / rate * 1e9)      # pre-trigger depth
     return AtkdlFile(rate, sigs, sorted(set(enabled) | set(with_data)), ch_names,
-                     float(thr) if thr is not None else None, trig, decoders, sd)
+                     float(thr) if thr is not None else None, trig, decoders, sd, session, when)
 
 
 # --- decoders ---------------------------------------------------------------------------
@@ -217,8 +240,8 @@ def _block_bits(sig: A.Signal, start: int, count: int) -> np.ndarray:
 
 def write_atkdl(dst, signals: list, rate: int, enabled: list[int] | None = None,
                 names: list[str] | None = None, threshold_v: float = 1.6,
-                trigger_sample: int | None = None, model: str = "DL16 Plus"):
-    """Write a capture as an .atkdl file (dst: path or file object)."""
+                trigger_sample: int | None = None, model: str = "DL16 Plus", t: float | None = None):
+    """Write a capture as an .atkdl file (dst: path or file object). t: capture time (Unix s)."""
     n = min(s.n for s in signals)
     enabled = list(range(NCH)) if enabled is None else sorted(enabled)
     chset = [{"enable": c in enabled, "id": c, "triggerType": 0} for c in range(NCH)]
@@ -243,5 +266,9 @@ def write_atkdl(dst, signals: list, rate: int, enabled: list[int] | None = None,
         z.writestr("set.ini", f"[{model}]\nisFirst=false\nisInstantly=false\nisOne=true\n"
                               f"isSimpleTrigger=true\nchannelsSet={json.dumps(chset, separators=(',', ':'))}\n"
                               f"settingData={json.dumps(sd, separators=(',', ':'))}\n")
+        date = datetime.fromtimestamp(t if t is not None else time.time()).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        root = [f"SessionName={model}", f"SamplingFrequency={rate / 1000:g}", f"SamplingDepth={n}",
+                f"TriggerSamplingDepth={int(trigger_sample or 0)}", f"CollectDate={date}"]
+        z.writestr("channel.ini", "\n".join(root) + "\n")
         if trigger_sample is not None:
             z.writestr("vernier.ini", f"Trigger,ff26a3d9,{int(round(trigger_sample / rate * 1e9))},\r\n")

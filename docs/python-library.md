@@ -422,3 +422,10 @@ sample by sample (`wait()` without conditions, e.g. WS281x) are slower still. Bi
 hidden unless `bits=True`. Verified on the vendor captures: UART and CAN match our decoders;
 Modbus (38 CRCs correct), 24xx EEPROM, SPI flash, DHT11, USB PD and SWD decode
 (`tests/test_sigrok.py`).
+
+## Per-sample CSV and channel copy
+
+```python
+analysis.export_samples_csv([cap], names, rate)    # ATK-Logic's CSV layout, one row per change
+analysis.copy_channel(sig, n, src_shift=0)         # a Signal re-cut to n samples, shifted
+```
