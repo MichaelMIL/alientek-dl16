@@ -41,6 +41,13 @@ PWM outputs are supported, and no vendor software is needed.
 |-----|-------|------|-----|
 | disconnected | connected | capturing | power off / firmware update |
 
+The LED follows the FPGA power state, not the USB connection: `0a 87 01` (the vendor's
+`fpgaActive`) makes it **green**, `0a 87 00` (`fpgaDormancy`) **red**. The vendor app wakes the FPGA
+at the end of its connect and puts it to sleep on exit. Our driver does the same (`ATK.wake()` at the
+end of `boot()`, `ATK.sleep()` in `close()`): green while the web app is connected, red after it
+stops (verified 2026-12-02). Before that fix our boot ended with `CMD_START` — which is the sleep
+command — and the LED stayed red although capturing worked.
+
 ### 20-pin header
 
 ```

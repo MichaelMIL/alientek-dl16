@@ -54,7 +54,7 @@ the device ignores them). `CMD_START` additionally uses bytes 8–15.
 | `CMD_PROBE` | `0a 81 0b 00 00 00 00 00` | — | `0xFF × 512` while not ready, then identity |
 | `CMD_CFG_0` | `0a 87 00 0b 00 00 00 00` | — | ack `0a 87 01 NN` |
 | `CMD_CFG_1` | `0a 87 01 0b 00 00 00 00` | — | ack, or the arm-status cycle (§5) |
-| `CMD_START` | `0a 87 00 0b 00 00 00 00` | `00 00 00 01 00 08 00 00` | ack → device idle/ready |
+| `CMD_START` | `0a 87 00 0b 00 00 00 00` | `00 00 00 01 00 08 00 00` | ack → device idle/ready. Actually the vendor's **FPGA sleep** (`fpgaDormancy`; bytes 8–15 are leftovers): LED red. Follow it with `CMD_CFG_1` (`0a 87 01`, **wake**: LED green) |
 | `CMD_START_A` | `0a 87 00 0b 00 00 00 00` | `37 00 00 01 00 08 00 00` | vendor re-arm step (optional) |
 
 ### 3.2 Long commands — 2048 bytes

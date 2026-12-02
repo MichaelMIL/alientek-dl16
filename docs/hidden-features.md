@@ -39,9 +39,10 @@ Long commands (2048 B, FPGA) — the complete set is `0x10`–`0x15`, `0x17`, `0
 
 ## 2. LED
 
-There is **no LED command**: no function, string or UI element controls it. The manual's colours
-(red disconnected, green connected, blue capturing, off during firmware update) follow the device
-state. `fpgaActive` / `fpgaDormancy` might therefore change it (untested).
+There is no LED command; the LED follows the FPGA power state. `0a 87 01` (wake, `fpgaActive`)
+→ green, `0a 87 00` (sleep, `fpgaDormancy`) → red. **Fixed 2026-12-02:** our boot ended with the sleep
+command, so the LED stayed red while connected; the driver now wakes the FPGA after booting and puts
+it to sleep on close, like the vendor app.
 
 ## 3. Acquisition features usable on the DL16 Plus
 

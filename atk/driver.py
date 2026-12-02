@@ -244,6 +244,8 @@ class ATK:
             try:
                 if self.state == "capturing":
                     self._write(P.CMD_STOP)
+                if self.state in ("idle", "capturing"):
+                    self.sleep()
                 self.h.releaseInterface(0)
             except usb1.USBError:
                 pass
@@ -333,7 +335,19 @@ class ATK:
             self._write(P.CMD_START, "START")
             if not self._drain(512, 200):
                 raise ATKError("CMD_START not acknowledged")
+        self.wake()
         self.state = "idle"
+
+    def wake(self):
+        """FPGA active (`0a 87 01`, the vendor's fpgaActive): the device LED shows green
+        ("connected"). CMD_START is the sleep command `0a 87 00`, after which it stays red."""
+        self._write(P.CMD_CFG_1, "WAKE")
+        self._drain(512, self.drain_ms, quiet=1)
+
+    def sleep(self):
+        """FPGA dormant (`0a 87 00`), as the vendor app does on exit: LED back to red."""
+        self._write(P.CMD_CFG_0, "SLEEP")
+        self._drain(512, self.drain_ms, quiet=1)
 
     def _second_session(self, settle=1.72):
         """ATK's re-arm after STOP (observed in atk_live_capture.pcapng)."""
@@ -349,6 +363,7 @@ class ATK:
         self._write(P.CMD_START, "START")
         if not self._drain(512, 200):
             raise ATKError("CMD_START (re-arm) not acknowledged")
+        self.wake()
 
     def init(self, allow_atk: bool = False):
         """Boot the analyzer. The vendor app is NOT needed (verified after a real power
