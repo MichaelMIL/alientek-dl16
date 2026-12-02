@@ -148,6 +148,7 @@ STREAM_MAX_BITS_S = 320_000_000   # rate × channels up to this streams, above t
 DEVICE_MEMORY_BITS = 3_500_000_000  # limit of a buffered capture (depth × channels)
 MAX_STREAM_BITS = 16_000_000_000  # host limit of a streamed capture (2 GB of raw data)
 MAX_DEPTH = 2_000_000_000         # edge lists use int32 sample indices
+USB_DRAIN_BYTES_S = 30_000_000    # conservative rate at which a buffered capture is sent out
 
 
 def streams(rate: int, channels: int, buffer: bool = False) -> bool:
@@ -159,8 +160,15 @@ def max_depth(rate: int, channels: int, buffer: bool = False, rle: bool = False)
     """Largest capture (samples per channel)."""
     if rle:
         return MAX_DEPTH
-    bits = MAX_STREAM_BITS if streams(rate, channels, buffer) else DEVICE_MEMORY_BITS
-    return min(MAX_DEPTH, bits // channels // 8 * 8)
+    if streams(rate, channels, buffer):
+        return min(MAX_DEPTH, MAX_STREAM_BITS // channels // 8 * 8)
+    if buffer:                                   # pre-trigger: everything goes through the memory
+        return min(MAX_DEPTH, DEVICE_MEMORY_BITS // channels // 8 * 8)
+    # too fast to stream: the device still sends data out while it records, so only the
+    # shortfall against the USB rate has to fit in its memory
+    per_sample = channels / 8 - USB_DRAIN_BYTES_S / rate          # bytes per sample that pile up
+    lim = min(MAX_STREAM_BITS // channels, int(DEVICE_MEMORY_BITS / 8 / per_sample))
+    return min(MAX_DEPTH, lim // 8 * 8)
 
 
 def capture_params_command(depth: int = DEFAULT_DEPTH, trigger_fraction: float = 0.01,

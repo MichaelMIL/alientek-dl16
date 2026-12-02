@@ -219,6 +219,11 @@ words interleaved round-robin, exactly like commands. After de-interleaving:
 0x060a idle frames until CMD_STOP
 ```
 
+Header byte 6 of the first `0x060a` frame after the data is a status: `00` = complete, **`01` =
+memory overflow**. The capture was too fast for USB and too long for the memory, and only
+part of the data was sent: 100 MS/s × 16 channels × 600 M samples delivered 60 492 of 590 560 frames.
+The driver reports this as "device memory overflow".
+
 = **9 856 data frames per capture**, always.
 
 ### 7.3 Samples
@@ -237,8 +242,12 @@ words interleaved round-robin, exactly like commands. After de-interleaving:
 
   While rate × channels ≤ 320 MS/s (20 MS/s × 16, 50 MS/s × 6, 100 MS/s × 3) the stream is real
   time and its length is not limited by the device (1 G samples × 16 channels verified lossless);
-  otherwise, or with the buffer flag, it goes through the 3.5 Gbit device memory (depth × channels:
-  218 M on 16 channels, 1.17 G on 3, verified) and is transferred afterwards.
+  otherwise it goes through the device memory, but the device **keeps sending while it records**,
+  so only the shortfall against the USB rate has to fit: `atk.protocol.max_depth()` assumes
+  30 MB/s drain and 3.5 Gbit memory. Verified at those limits, every PWM edge exact
+  (2026-12-02): 25 MS/s × 16 = 547 M samples (21.9 s), 50 MS/s × 16 = 312 M, 50 MS/s × 8 = 1.09 G,
+  500 MS/s × 16 = 226 M, 1 GS/s × 8 = 451 M. With a pre-trigger (buffer flag) the whole capture must
+  fit in the memory (3.5 Gbit / channels).
 * **Depth** — any number of samples; the device pads each channel to a multiple of 16 bytes
   with `0x55`/`0xAA` (also the unused bits of the last byte), so keep depths a multiple of 8.
 * Channel numbers 0–15 match the pin labels printed on the device; the software calls them

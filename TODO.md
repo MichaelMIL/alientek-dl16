@@ -34,9 +34,9 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
   (Modbus failed only because 115200 was guessed)
 - [x] **`.atkdl` export** — write captures in the vendor format (round trip tested; not yet
   opened in ATK-Logic itself)
-- [ ] **Device overflow frames** — decode the "stream over-capacity" / "over-bandwidth" signals
-  (force one with a stream above 320 MS/s and the buffer flag off) and report them as a clear error
-  instead of "incomplete capture"
+- [x] **Device overflow** — the end frame's status byte is `01` on a memory overflow; the driver
+  reports "device memory overflow". Found on the way: buffered captures can be much longer
+  (the device keeps sending while it records), limits raised and verified (docs/protocol.md §7)
 - [ ] **Several analyzers** — choose the device by USB bus/port (`ATK.open(port=…)`, web app
   `--device`), like the vendor's port binding
 - [ ] **sigrok decoders** — research running the bundled sigrok `pd.py` decoders on our captures

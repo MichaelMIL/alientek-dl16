@@ -56,7 +56,8 @@ Facts:
 - PWM outputs: pwm_start(output 0/1, freq_hz, duty_percent) / pwm_stop(output).
 - While rate × channels ≤ 320 MHz (20 MHz × 16, 50 MHz × 6 …) data streams in real time and
   captures can be long (49 s × 16 channels at 20 MHz); otherwise they are buffered on the device
-  (3.5 G samples over all channels) and take longer. rle=True (hardware compression)
+  (what USB can't carry must fit in 3.5 Gbit: e.g. 22 s × 16 channels at 25 MHz, 0.45 s at 500 MHz)
+  and take longer. rle=True (hardware compression)
   allows up to 2000 M samples of quiet signals.
 - wait_for_uart(channel, text) is a software serial trigger.
 - Continuous capture at the default settings records ~500 ms out of every ~650 ms.
@@ -513,7 +514,8 @@ async def configure_acquisition(sample_rate_mhz: float | None = None, duration_m
     """Set the acquisition for subsequent captures. sample_rate_mhz: one of 1, 2, 4, 5, 10, 20,
     25, 40, 50, 100, 200, 250, 500, 1000 (1000 needs ≤ 8 channels). duration_ms: capture length
     (depth = rate × duration; while rate × channels ≤ 320 MHz data streams: up to 49 s on 16 channels at
-    20 MHz, more with fewer; otherwise 3.5 G samples over all channels). threshold_v: input threshold,
+    20 MHz, more with fewer; faster: e.g. 22 s × 16 channels at 25 MHz, 0.45 s at 500 MHz — the backend
+    checks the limit). threshold_v: input threshold,
     −5 … +5 V (1.6 V suits 3.3 V logic). channels: channels to record (1-16; [] = all) — the
     device sends only these, so fewer channels = less data; 1000 MHz needs ≤ 8.
     rle: hardware compression — up to 2000 M samples of quiet signals (e.g. 100 s at 20 MHz);

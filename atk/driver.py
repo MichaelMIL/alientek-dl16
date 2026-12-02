@@ -374,7 +374,8 @@ class ATK:
                1 GHz needs ≤ 8 channels).
                While rate × channels ≤ 320 MHz the data streams in real time (20 MHz × 16,
                50 MHz × 6, …) and captures can be long (16 channels: 1 G samples); otherwise
-               the device buffers it in its 3.5 Gbit memory and transfers after.
+               the device buffers what USB can't carry in its 3.5 Gbit memory.
+               A capture that still overflows raises ATKError("device memory overflow …").
                See atk.protocol.max_depth().
         threshold_v: input threshold in volts (−5 … +5, default 1.6).
         trigger: hardware trigger, {channel (0-based): 'R' rising | 'F' falling | 'C' any edge |
@@ -443,8 +444,9 @@ class ATK:
                         keep = keep or ty not in (0x050A, 0x060A)   # progress / idle frames
                         if ty == 0x010A:
                             st["data"] += 1
-                        elif ty == 0x060A and st["data"]:
+                        elif ty == 0x060A and st["data"] and not st["done"]:
                             st["done"] = True
+                            st["end_status"] = buf[o + 0x600]   # header byte 6: 1 = memory overflow
                     if keep:
                         chunks.append(buf)
             elif s != usb1.TRANSFER_CANCELLED:
@@ -499,6 +501,11 @@ class ATK:
             raise ATKError("capture cancelled")
         if rle and st["done"]:
             return Capture(raw=raw, t_start=t0, rate=rate, depth=depth, channels=enabled, rle=True)
+        if st.get("end_status"):
+            raise ATKError(f"device memory overflow: {rate / 1e6:g} MHz × {len(enabled)} channels is faster "
+                           f"than USB can carry and {depth:,} samples did not fit in the analyzer's memory "
+                           f"({st['data']}/{expected} data frames arrived) — shorten the capture, lower the "
+                           f"rate or record fewer channels")
         if rle or st["data"] < expected:
             raise ATKError(f"incomplete capture: {st['data']}/{expected} data frames")
         return Capture(raw=raw, t_start=t0, rate=rate, depth=depth, channels=enabled)

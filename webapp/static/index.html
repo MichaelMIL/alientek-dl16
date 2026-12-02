@@ -224,7 +224,7 @@
         <input id="pwm1Duty" type="number" min="0" max="100" value="50" title="duty (%)"><span class="muted">%</span>
         <button type="button" class="mini" id="pwm1Start">start</button><button type="button" class="mini" id="pwm1Stop">stop</button><span id="pwm1State" class="muted"></span></div>
     </fieldset>
-    <p class="muted small">While rate × channels ≤ 320 MS/s (20 MS/s × 16, 50 MS/s × 6 …) the data streams in real time, up to 1 G samples per channel (16 channels); otherwise it is buffered in the analyzer's 3.5 Gbit memory (with RLE up to 2 G samples, ending early if the memory fills up) and transferred afterwards, so each capture takes longer. All 16 channels are recorded at every rate.</p>
+    <p class="muted small">While rate × channels ≤ 320 MS/s (20 MS/s × 16, 50 MS/s × 6 …) the data streams in real time, up to 1 G samples per channel (16 channels); otherwise the analyzer buffers what USB can't carry in its 3.5 Gbit memory (e.g. 547 M samples × 16 channels at 25 MS/s, 226 M at 500 MS/s; with RLE up to 2 G samples, ending early if the memory fills up), so each capture takes longer. All 16 channels are recorded at every rate.</p>
     <div class="dlg-actions"><button value="ok" class="primary">Done</button></div>
   </form>
 </dialog>

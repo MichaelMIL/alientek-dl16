@@ -209,7 +209,7 @@ Settings (gear icon) for unattended runs:
 | **Sample rate** | 1 MS/s – 1 GS/s (500 MS/s on all 16 channels, 1 GS/s on ≤ 8). Above rate × channels = 320 MS/s captures are buffered on the device and take longer |
 | **Record only visible channels** | the analyzer sends only these channels — less data, faster captures, required for 1 GS/s |
 | **Trigger position / wait** | percentage recorded before the trigger; how long each capture waits for it |
-| **Capture length** | milliseconds per capture (depth = rate × length, 16 channels: 1 G samples while streaming, 218 M buffered or with a pre-trigger, 2 G with RLE) |
+| **Capture length** | milliseconds per capture (depth = rate × length, 16 channels: 1 G samples while streaming, e.g. 547 M at 25 MS/s and 226 M at 500 MS/s when buffered, 218 M with a pre-trigger, 2 G with RLE; the limit is checked when you change it) |
 | **Glitch filter** | `channel:ns` list, e.g. `2:100, 3:50` — hides pulses up to that width everywhere (view, measurements, decoders, exports), also in captures already in memory; recordings keep the original data |
 | **RLE compression** | hardware compression for long captures of quiet signals; the capture ends early (marked *truncated*) if the device memory fills up. A long capture can be stopped with **Cancel** (the Capture button) |
 | **Input threshold** | −5 … +5 V (1.6 V suits 3.3 V logic) |
@@ -372,6 +372,7 @@ Server → client events (JSON):
 | Status **error: analyzer 1a86:ffcc not found** | plug in the analyzer; check the udev rule; press **Connect** |
 | **connect failed: no identity response** | replug the analyzer and press **Connect**; make sure no other program (ATK-Logic, a second server) has it open |
 | Device busy / can't claim interface | another program owns it — close ATK-Logic, `python3 -m atk.record`, legacy scripts or a second server |
+| Log shows `capture failed: device memory overflow` | the capture is too fast for USB and too long for the analyzer's memory — shorten it, lower the rate or record fewer channels |
 | Log shows `capture failed: incomplete capture` | usually USB bandwidth — avoid other busy devices on the same USB controller; the next capture is unaffected |
 | Status pill says **server offline** | the server stopped; the page reconnects automatically when it's back |
 | Decoder shows nothing | check the channel assignment and baud rate; zoom in — decoded boxes only get labels when wide enough |
