@@ -146,11 +146,11 @@ async def api() -> aiohttp.ClientSession:
 
 
 async def request(method: str, path: str, *, params: dict | None = None, body: dict | None = None,
-                  raw: bool = False):
+                  raw: bool = False, data: bytes | None = None):
     s = await api()
     q = {k: str(v) for k, v in (params or {}).items()} or None
     try:
-        async with s.request(method, path, params=q, json=body) as r:
+        async with s.request(method, path, params=q, **({"data": data} if data is not None else {"json": body})) as r:
             data = await r.read()
             status_code = r.status
     except (aiohttp.ClientError, asyncio.TimeoutError) as e:
@@ -1090,11 +1090,12 @@ async def measure(channel: int, time_ms: float, capture_id: int | None = None) -
 # ---------------------------------------------------------------------------
 
 @mcp.tool()
-async def export_capture(path: str, fmt: Literal["sr", "vcd", "csv", "bin"] = "sr", capture_id: int | None = None,
+async def export_capture(path: str, fmt: Literal["sr", "vcd", "csv", "bin", "atkdl"] = "sr", capture_id: int | None = None,
                          all_captures: bool = False, uart_channel: int | None = None, uart_baud: int = 115200) -> str:
     """Save a capture to a file: 'sr' (sigrok/PulseView), 'vcd', 'csv' (decoded data —
     give uart_channel/uart_baud) or 'bin' (raw samples: one little-endian uint16 per sample,
-    bit n = CH n+1, no header — numpy.fromfile(path, '<u2')). all_captures=True exports every
+    bit n = CH n+1, no header — numpy.fromfile(path, '<u2')) or 'atkdl' (session file the
+    vendor software ATK-Logic opens; one capture). all_captures=True exports every
     capture in memory (.vcd keeps real timing and gaps; .sr/.bin concatenate the samples).
     Relative paths are relative to the repository's data/exports/ folder."""
     if not os.path.isabs(path):
@@ -1144,6 +1145,30 @@ async def load_recording(name: str) -> str:
     analysed with the other tools."""
     r = await post("/api/recordings/load", {"name": name})
     return f"Loaded {name}: {r['captures']} captures.\n" + await list_captures(10)
+
+
+@mcp.tool()
+async def import_atkdl(path: str) -> str:
+    """Open an ATK-Logic session file (.atkdl) as a new capture and decode it with the decoders
+    stored in the file (UART, I²C, SPI, CAN, WS2812 are supported). Relative paths are relative
+    to the repository (vendor examples: data/vendor_samples/)."""
+    full = path if os.path.isabs(path) else os.path.join(ROOT, path)
+    if not os.path.isfile(full):
+        raise ToolError(f"no such file: {full}")
+    with open(full, "rb") as f:
+        r = await request("POST", "/api/import", params={"name": os.path.basename(full)}, data=f.read())
+    meta = await resolve_capture(r["id"])
+    out = [f"Opened {os.path.basename(full)} as capture id {r['id']}: {ft(r['samples'] / r['rate'])} at {fr(r['rate'])}"
+           + (f", trigger at {ft(r['trigger'] / r['rate'])}" if r.get("trigger") is not None else "")]
+    for d in r["decoders"]:
+        ann = (await post(f"/api/captures/{r['id']}/decode", {"decoders": [d]}))["ann"]
+        good = [a for a in ann if a["kind"] == "data"]
+        errs = sum(a["kind"] == "err" for a in ann)
+        sample = " ".join(a["text"] for a in good[:24])
+        out.append(f"{d['name']} ({d['type']}): {len(good)} values, {errs} errors — {sample}")
+    if not r["decoders"]:
+        out.append("The file has no decoder that this tool supports.")
+    return "\n".join(out) + "\n" + await capture_summary(meta)
 
 
 @mcp.tool()

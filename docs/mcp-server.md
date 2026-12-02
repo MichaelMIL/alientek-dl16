@@ -117,9 +117,10 @@ start of the capture**. `capture_id` defaults to the newest capture.
 
 | Tool | What it does |
 |------|--------------|
-| `export_capture(path, fmt, capture_id, all_captures, uart_channel, uart_baud)` | write `.sr` (PulseView), `.vcd`, decoded `.csv` or raw `.bin` (uint16 LE per sample, bit n = CH n+1); relative paths go to `exports/` |
+| `export_capture(path, fmt, capture_id, all_captures, uart_channel, uart_baud)` | write `.sr` (PulseView), `.atkdl` (ATK-Logic), `.vcd`, decoded `.csv` or raw `.bin` (uint16 LE per sample, bit n = CH n+1); relative paths go to `exports/` |
 | `recording(on)` | save every new capture to `data/recordings/` |
 | `list_recordings()` / `load_recording(name)` | browse and load saved sessions |
+| `import_atkdl(path)` | open an ATK-Logic session file and decode it with its stored decoders (vendor examples: `data/vendor_samples/`) |
 | `clear_captures()` | empty the in-memory capture list |
 
 ### Resources

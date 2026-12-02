@@ -26,7 +26,8 @@ logic analyzer, plus a browser-based analyzer app built on it.
   ~0.65 s, ~72–77 % time coverage).
 * **Decoders** — UART, SPI, I²C, CAN, 1-Wire, WS2812 (NeoPixel).
 * **Timed runs and export** — continuous capture every N seconds; export to sigrok `.sr`, VCD,
-  CSV (decoded data) or raw binary (`.bin`, 16-bit samples).
+  CSV (decoded data), raw binary (`.bin`, 16-bit samples) or the vendor's `.atkdl`; open `.atkdl`
+  sessions from ATK-Logic (examples in `data/vendor_samples/`).
 * **Web app** — waveform viewer with zoom/pan/cursors/measurements, live serial console,
   capture history, software trigger, recording to disk, search, light/dark themes.
 * **Export** — sigrok `.sr` (PulseView), `.vcd` (with real timing across captures), `.csv`.

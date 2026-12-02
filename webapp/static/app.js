@@ -290,6 +290,26 @@ $("#chActive").onclick = () => {
 const validCh = (v) => v !== "" && v != null && +v >= 0 && +v < NCH;
 const enabledDecoders = () => UI.decoders.filter((d) => d.enabled);
 const decColor = (d) => d.color || DEC_COLORS[d.type] || "#888";
+$("#recOpenFile").onclick = () => $("#recFile").click();
+$("#recFile").onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  toast(`opening ${f.name}…`);
+  try {
+    const r = await fetch(`/api/import?name=${encodeURIComponent(f.name)}`, { method: "POST", body: f });
+    if (!r.ok) throw new Error(await r.text());
+    const m = await r.json();
+    $("#dlgRec").close(); $("#follow").checked = false;
+    let added = 0;
+    for (const d of m.decoders) {         // add the file's decoders unless an equal one exists
+      const same = UI.decoders.find((x) => x.type === d.type && JSON.stringify(x.ch) === JSON.stringify(d.ch));
+      if (same) { same.enabled = true; continue; }
+      UI.decoders.push({ id: "d" + Date.now().toString(36) + added, enabled: true, ...d }); added++;
+    }
+    if (m.decoders.length) decodersChanged();
+    setTimeout(() => { selectCapture(m.id, false); if (m.trigger != null) { S.cursors.a = m.trigger; requestDraw(); } }, 300);
+    toast(`opened ${f.name}: ${fmtSec(m.samples / m.rate, 0)} at ${fmtRate(m.rate)}${added ? `, ${added} decoder(s) added` : ""}`, "ok");
+  } catch (err) { toast("open failed: " + err.message, "error"); }
+};
 function serverDecoders() {
   return enabledDecoders().map(({ id, enabled, color, ...d }) => d);
 }

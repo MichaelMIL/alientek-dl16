@@ -14,7 +14,7 @@ hundreds of 500 ms captures fit easily in memory.
 """
 from __future__ import annotations
 
-import argparse, asyncio, collections, glob, json, os, queue, threading, time, traceback
+import argparse, asyncio, io, collections, glob, json, os, queue, threading, time, traceback
 import webbrowser
 from datetime import datetime
 
@@ -29,6 +29,7 @@ if _ROOT not in _sys.path:                      # allow `python3 webapp/server.p
 from atk import driver as D
 from atk import analysis as A
 from atk import protocol as P
+from atk import atkdl as K
 from atk.recordings import (Cap, save_capture, load_capture_file, load_capture_rate, load_capture_enabled,
                             load_capture_truncated, filter_signals,
                             list_recordings, REC_DIR, RATE, DEFAULT_NAMES)
@@ -543,6 +544,7 @@ class Server:
         r.add_get(r"/api/captures/{id:\d+}/edges", self.h_edges)
         r.add_get(r"/api/captures/{id:\d+}/find", self.h_find)
         r.add_post("/api/export", self.h_export)
+        r.add_post("/api/import", self.h_import)
         r.add_get("/api/recordings", self.h_recordings)
         r.add_post("/api/recordings/load", self.h_rec_load)
 
@@ -680,8 +682,10 @@ class Server:
             raise web.HTTPBadRequest(text="no captures")
         stamp = datetime.fromtimestamp(caps[0].t).strftime("%Y%m%d-%H%M%S")
         rate = caps[0].rate
-        if fmt not in ("sr", "vcd", "csv", "bin"):
-            raise web.HTTPBadRequest(text=f"unknown export format {fmt!r} (sr, vcd, csv, bin)")
+        if fmt not in ("sr", "vcd", "csv", "bin", "atkdl"):
+            raise web.HTTPBadRequest(text=f"unknown export format {fmt!r} (sr, vcd, csv, bin, atkdl)")
+        if fmt == "atkdl" and len(caps) != 1:
+            raise web.HTTPBadRequest(text=".atkdl holds one capture — export the current capture")
         if fmt in ("sr", "vcd", "bin") and any(c.rate != rate for c in caps):
             raise web.HTTPBadRequest(text="captures use different sample rates — export them separately")
 
@@ -696,6 +700,11 @@ class Server:
                 return A.export_vcd(caps, names, rate), "text/plain", "vcd"
             if fmt == "bin":
                 return A.export_bin(caps, rate), "application/octet-stream", "bin"
+            if fmt == "atkdl":
+                buf = io.BytesIO()
+                c = caps[0]
+                K.write_atkdl(buf, c.signals, c.rate, c.enabled, [n if n else "" for n in names])
+                return buf.getvalue(), "application/zip", "atkdl"
             if fmt == "csv":
                 rows = []
                 for c in caps:
@@ -711,6 +720,22 @@ class Server:
             fname = f"atk_{stamp}_{len(caps)}cap_{r}_u16le.bin"
         return web.Response(body=data, content_type=ctype,
                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+    async def h_import(self, req):
+        """Open an ATK-Logic session file (.atkdl, request body) as a new capture."""
+        name = os.path.basename(req.query.get("name", "import.atkdl"))
+        body = await req.read()
+        try:
+            f = await self.run_blocking(K.read_atkdl, body)
+        except (ValueError, KeyError, OSError, __import__("zipfile").BadZipFile) as e:
+            raise web.HTTPBadRequest(text=f"not a readable .atkdl file: {e}")
+        cap, dropped = self.store.add(time.time(), f.signals, self.store.next_id, None, name, f.rate, f.enabled)
+        self.log(f"imported {name}: {f.signals[0].n / f.rate:g} s at {f.rate / 1e6:g} MHz")
+        self.publish({"type": "capture", "cap": cap.meta(), "dropped": dropped,
+                      "stats": self.worker.stats, "rec_count": self.worker.rec_count})
+        return web.json_response({"ok": True, "id": cap.id, "rate": f.rate, "samples": f.signals[0].n,
+                                  "enabled": f.enabled, "names": f.names, "trigger": f.trigger_sample,
+                                  "decoders": f.our_decoders()})
 
     async def h_recordings(self, req):
         return web.json_response(await self.run_blocking(list_recordings))
@@ -750,7 +775,7 @@ def main():
     args = ap.parse_args()
 
     srv = Server()
-    app = web.Application(client_max_size=16 * 1024 * 1024)
+    app = web.Application(client_max_size=1024 * 1024 * 1024)
     srv.routes(app)
 
     async def on_start(app):

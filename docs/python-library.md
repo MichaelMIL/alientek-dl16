@@ -383,3 +383,15 @@ from atk import protocol as P
 cap  = atk.capture(depth=P.max_depth(20_000_000, 16))    # 1 G samples × 16 channels, 50 s
 sigs = analysis.signals_from_capture(cap)                # block by block: ≈ 2× the raw data (2 GB) in RAM
 ```
+
+## ATK-Logic session files (`atk.atkdl`)
+
+```python
+from atk import atkdl, analysis
+f = atkdl.read_atkdl("data/vendor_samples/uart_tx_115200.atkdl")   # path, bytes or file object
+f.rate, f.signals, f.enabled, f.trigger_sample                      # 16 Signals
+analysis.run_decoders(f.signals, f.rate, f.our_decoders())          # decoders stored in the file
+atkdl.write_atkdl("out.atkdl", signals, rate, enabled=[0, 1], trigger_sample=None)
+```
+
+Format: [protocol.md §9](protocol.md#9-atkdl-session-files).

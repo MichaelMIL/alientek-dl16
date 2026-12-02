@@ -389,6 +389,7 @@ def decode_spi(clk: Signal, mosi: Signal | None, miso: Signal | None, cs: Signal
 
 
 def decode_i2c(scl: Signal, sda: Signal, fmt: str = "hex", row: str = "I2C") -> list[dict]:
+    addr, rw = 0, 0
     if not len(scl.e) or not len(sda.e):
         return []
     sda_e = sda.e.astype(np.int64)
@@ -429,9 +430,11 @@ def decode_i2c(scl: Signal, sda: Signal, fmt: str = "hex", row: str = "I2C") -> 
                 first = False
             else:
                 txt = _fmt(byte, fmt)
+            # the master NACKs the last byte of a read: normal, not an error
+            ok = ack or (rw == 1 and txt != f"R {addr:02X}")
             out.append({"s": bstart, "e": last_t, "row": row, "val": byte,
                         "text": txt + ("" if ack else " NACK"),
-                        "kind": "data" if ack else "err"})
+                        "kind": "data" if ok else "err"})
             bits = []
     return out
 

@@ -227,6 +227,11 @@ For long unattended recordings without a browser use [`atk/record.py`](python-li
 
 ## Export
 
+**Export → ATK-Logic session (.atkdl)** writes the current capture in the vendor's format.
+**Recordings → Open .atkdl file…** opens a vendor session as a new capture, adds its decoders
+(UART, I²C, SPI, CAN, WS2812) and puts cursor A on its trigger. The vendor's examples are in
+`data/vendor_samples/`.
+
 ![Export menu](images/webapp_export_menu.png)
 
 | Export | Notes |
@@ -298,6 +303,7 @@ All bodies are JSON.
 | `POST /api/disconnect` | | release the device |
 | `POST /api/capture` | | one capture |
 | `POST /api/start` / `POST /api/stop` | | continuous capture |
+| `POST /api/import?name=` | body: `.atkdl` file | open it as a new capture; returns id, rate, samples, trigger, decoders |
 | `POST /api/cancel` | | abort the capture in progress and the continuous run |
 | `POST /api/settings` | any of `rearm`, `keep` (`all`/`activity`/`uart`), `keep_uart` `{ch, baud, data (hex)}`, `keep_channels`, `stop_after`, `stop_on_activity`, `interval_s` (0 … 86400 s, 0 = back-to-back), `max_captures`, `urbs`, `rle`, `glitch` `{ch: ns}` | update settings |
 | `POST /api/record` | `{"on": true, "names": [...]}` | start / stop recording |

@@ -23,16 +23,17 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
 
 ## From the second binary pass (docs/hidden-features.md §6–7)
 
-- [ ] **`.atkdl` import** — read vendor session files (zip of packed 1 MB sample blocks,
+- [x] **`.atkdl` import** — read vendor session files (zip of packed 1 MB sample blocks,
   `channel.ini`, `set.ini`) into our viewer: library loader, web app (Recordings → open file),
-  MCP `load_recording` with a path
-- [ ] **Vendor test captures in the repo** — copy `/opt/apps/atk-logic/test/*.atkdl` into a new
+  MCP `import_atkdl`
+- [x] **Vendor test captures in the repo** — copy `/opt/apps/atk-logic/test/*.atkdl` into a new
   directory `data/vendor_samples/` (with a README: source, what each file contains, sample rate,
   channels, which decoder applies). The largest files are 5.4 MB (SWD) and 1.3 MB (MIPI DSI)
-- [ ] **Decoder tests on vendor captures** — run UART, I²C, SPI, CAN and WS2812 on
+- [x] **Decoder tests on vendor captures** — run UART, I²C, SPI, CAN and WS2812 on
   `data/vendor_samples/*.atkdl`. Take baud rates etc. from the decoder JSON inside each file
   (Modbus failed only because 115200 was guessed)
-- [ ] **`.atkdl` export** — write captures so the vendor app can open them
+- [x] **`.atkdl` export** — write captures in the vendor format (round trip tested; not yet
+  opened in ATK-Logic itself)
 - [ ] **Device overflow frames** — decode the "stream over-capacity" / "over-bandwidth" signals
   (force one with a stream above 320 MS/s and the buffer flag off) and report them as a clear error
   instead of "incomplete capture"
