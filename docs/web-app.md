@@ -149,6 +149,18 @@ and binary.
 Decoders run on the server and results are cached per capture. Decoder settings, channel
 names and colours are stored in the browser (localStorage).
 
+### sigrok decoders
+
+![sigrok decoders: I²C with the 24xx EEPROM decoder on top](images/webapp_sigrok.png)
+
+**Decoders → + add → sigrok decoder** offers every installed sigrok decoder (libsigrokdecode,
+e.g. from PulseView): DHT11, USB PD, SWD, JTAG, Modbus, CAN, 1-Wire, … The decoder's own channels
+and options appear in the dialog, with an optional decoder stacked on top (I²C → 24xx EEPROM,
+UART → Modbus, SPI → SPI flash). Bit-level rows are hidden unless ticked. Very busy captures
+(more than 3 M edges on the decoder's channels) are refused; zoom in or use the Python
+`start`/`end` window. Opening a vendor `.atkdl` file uses these decoders when its stored decoders
+have no built-in equivalent.
+
 ### Waveform search
 
 ![Waveform search](images/webapp_find.png)
@@ -310,6 +322,7 @@ All bodies are JSON.
 | `POST /api/disconnect` | | release the device |
 | `POST /api/capture` | | one capture |
 | `POST /api/start` / `POST /api/stop` | | continuous capture |
+| `GET /api/sigrok/decoders` | | installed sigrok decoders: id, name, inputs/outputs, channels, options |
 | `POST /api/import?name=` | body: `.atkdl` file | open it as a new capture; returns id, rate, samples, trigger, decoders |
 | `POST /api/cancel` | | abort the capture in progress and the continuous run |
 | `POST /api/settings` | any of `rearm`, `keep` (`all`/`activity`/`uart`), `keep_uart` `{ch, baud, data (hex)}`, `keep_channels`, `stop_after`, `stop_on_activity`, `interval_s` (0 … 86400 s, 0 = back-to-back), `max_captures`, `urbs`, `rle`, `glitch` `{ch: ns}` | update settings |

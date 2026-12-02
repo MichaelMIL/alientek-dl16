@@ -14,7 +14,7 @@ def load(name):
 
 
 def run(d, dec=None):
-    return A.run_decoders(d.signals, d.rate, dec or d.our_decoders())
+    return A.run_decoders(d.signals, d.rate, dec or d.our_decoders(sigrok=False))
 
 
 def data(ann, row=None):
@@ -40,7 +40,7 @@ def crc16_modbus(b):
 def test_modbus_uart_with_gaps():
     """Blocks without edges are missing from this file: decoding it checks the gap filling."""
     d = load("modbus.atkdl")
-    dec = d.our_decoders()
+    dec = d.our_decoders(sigrok=False)
     assert dec[0]["baud"] == 9600
     ann = run(d, dec)
     assert not [a for a in ann if a["kind"] == "err"]

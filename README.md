@@ -24,7 +24,9 @@ logic analyzer, plus a browser-based analyzer app built on it.
 * **PWM outputs** — PWM0 / PWM1, 1 Hz – 20 MHz, 5 ns resolution (verified up to 20 MHz).
 * **Continuous capture** — back-to-back captures (at the default 20 MS/s × 500 ms: every
   ~0.65 s, ~72–77 % time coverage).
-* **Decoders** — UART, SPI, I²C, CAN, 1-Wire, WS2812 (NeoPixel).
+* **Decoders** — UART, SPI, I²C, CAN, 1-Wire, WS2812 (NeoPixel) built in, plus every installed
+  **sigrok decoder** (100+ incl. SWD, USB PD, Modbus, DHT11, 24xx EEPROM; needs libsigrokdecode,
+  e.g. from PulseView).
 * **Timed runs and export** — continuous capture every N seconds; export to sigrok `.sr`, VCD,
   CSV (decoded data), raw binary (`.bin`, 16-bit samples) or the vendor's `.atkdl`; open `.atkdl`
   sessions from ATK-Logic (examples in `data/vendor_samples/`).

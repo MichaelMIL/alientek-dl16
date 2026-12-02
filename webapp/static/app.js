@@ -60,8 +60,8 @@ function load(k, d) { try { const v = localStorage.getItem("atk." + k); return v
 const PALETTE = ["#ff5d6c", "#ff8b3e", "#f5c84b", "#7bd862", "#3ccf91", "#22c3e6", "#4f8cff", "#8b7bff",
   "#c77dff", "#ff7ac6", "#e0a37a", "#b5d33d", "#4fd1c5", "#6fa8ff", "#b197fc", "#a0aec0"];
 const ACCENTS = ["#4f8cff", "#3ccf91", "#22c3e6", "#8b7bff", "#ff7ac6", "#ff8b3e", "#f5c84b", "#ff5d6c"];
-const DEC_COLORS = { uart: "#3ccf91", spi: "#f5b84b", i2c: "#b197fc", can: "#ff8b3e", onewire: "#22c3e6", ws2812: "#ff7ac6" };
-const DEC_LABEL = { onewire: "1-Wire" };
+const DEC_COLORS = { uart: "#3ccf91", spi: "#f5b84b", i2c: "#b197fc", can: "#ff8b3e", onewire: "#22c3e6", ws2812: "#ff7ac6", sigrok: "#8fa3b8" };
+const DEC_LABEL = { onewire: "1-Wire", sigrok: "sigrok" };
 const decLabel = (t) => DEC_LABEL[t] || t.toUpperCase();
 const NCH = 16;
 
@@ -318,6 +318,11 @@ function decoderRows(d) {
   if (d.type === "uart") return ["rx", "tx"].filter((r) => validCh(d.ch[r])).map((r) => ({ row: `${d.name} ${up(r)}`, anchor: +d.ch[r], dec: d }));
   if (d.type === "spi") return ["mosi", "miso"].filter((r) => validCh(d.ch[r])).map((r) => ({ row: `${d.name} ${up(r)}`, anchor: +d.ch[r], dec: d }));
   if (d.type === "i2c") return validCh(d.ch.sda) && validCh(d.ch.scl) ? [{ row: d.name, anchor: +d.ch.sda, dec: d }] : [];
+  if (d.type === "sigrok") {            // rows come from the decoder's own annotation rows
+    const anchor = Object.values(d.ch || {}).find(validCh);
+    return Object.keys(S.annByRow).filter((r) => r.startsWith(d.name + " · ") || r === d.name)
+      .map((r) => ({ row: r, anchor: anchor == null ? 0 : +anchor, dec: d }));
+  }
   const one = { can: "rx", onewire: "data", ws2812: "data" }[d.type];
   if (one) return validCh(d.ch[one]) ? [{ row: d.name, anchor: +d.ch[one], dec: d }] : [];
   return [];
@@ -327,6 +332,7 @@ function decDesc(d) {
   if (d.type === "uart") return `${n("rx")}${validCh(d.ch.tx) ? " / " + n("tx") : ""} · ${d.baud} ${d.data_bits}${d.parity[0].toUpperCase()}${d.stop_bits}${d.invert ? " inv" : ""}`;
   if (d.type === "spi") return `CLK ${n("clk")} · mode ${d.cpol * 2 + +d.cpha} · ${d.bits}b`;
   if (d.type === "i2c") return `SCL ${n("scl")} · SDA ${n("sda")}`;
+  if (d.type === "sigrok") return `${[].concat(Object.values(d.ids || {})).filter(Boolean).join(" → ")} · ${Object.entries(d.ch || {}).filter(([, v]) => validCh(v)).map(([k, v]) => `${k} ${UI.names[+v]}`).join(", ")}`;
   if (d.type === "can") return `${n("rx")} · ${d.bitrate / 1000} kbit/s`;
   if (d.type === "onewire") return `${n("data")}${d.overdrive ? " · overdrive" : ""}`;
   if (d.type === "ws2812") return `${n("data")} · ${d.order}`;
@@ -371,9 +377,55 @@ const DEC_FIELDS = {
 let editing = null;
 function getPath(o, p) { return p.split(".").reduce((a, k) => (a == null ? a : a[k]), o); }
 function setPath(o, p, v) { const ks = p.split("."); const last = ks.pop(); let a = o; for (const k of ks) a = a[k] ??= {}; a[last] = v; }
+// sigrok decoders: fields come from the decoder's own description (/api/sigrok/decoders)
+let SIGROK = null;
+async function sigrokList() {
+  if (!SIGROK) { try { SIGROK = await api("/api/sigrok/decoders"); } catch (e) { SIGROK = { available: false, decoders: [] }; } }
+  return SIGROK;
+}
+async function buildSigrokFields(d) {
+  const box = $("#decFields");
+  box.innerHTML = "<div class='muted'>loading decoders…</div>";
+  const L = await sigrokList();
+  box.innerHTML = "";
+  if (!L.available) { box.append(el("div", { class: "muted" }, "No sigrok decoders installed — install libsigrokdecode (e.g. with PulseView).")); return; }
+  const ids = [].concat(Object.values((d && d.ids) || {}));
+  const base = L.decoders.filter((x) => x.inputs.includes("logic"));
+  const cur = ids[0] || "uart";
+  const sel = el("select", { "data-path": "ids.0", "data-kind": "txt" }, ...base.map((x) => el("option", { value: x.id }, `${x.name} — ${x.longname || x.id}`)));
+  sel.value = cur;
+  box.append(el("label", {}, "Decoder", sel));
+  const info = L.decoders.find((x) => x.id === cur) || base[0];
+  const stackable = L.decoders.filter((x) => x.inputs.some((i) => info.outputs.includes(i)));
+  const st = el("select", { "data-path": "ids.1", "data-kind": "txt" }, el("option", { value: "" }, "—"), ...stackable.map((x) => el("option", { value: x.id }, x.name)));
+  st.value = ids[1] || "";
+  box.append(el("label", {}, "Stacked decoder", st));
+  for (const [i, c] of [...info.channels, ...info.optional_channels].entries()) {
+    const s = el("select", { "data-path": `ch.${c}`, "data-kind": "ch" }, el("option", { value: "" }, "—"), ...UI.names.map((n, k) => el("option", { value: k }, n)));
+    s.value = d && d.ch && validCh(d.ch[c]) ? d.ch[c] : "";
+    box.append(el("label", {}, c + (i < info.channels.length ? "" : " (optional)"), s));
+  }
+  const extra = stackable.find((x) => x.id === st.value);
+  for (const dd of [info, extra].filter(Boolean)) for (const [k, def] of Object.entries(dd.options)) {
+    const v = d && d.options && d.options[k] != null ? d.options[k] : def, vals = dd.option_values[k];
+    const inp = vals ? el("select", { "data-path": `options.${k}`, "data-kind": "txt" }, ...vals.map((o) => el("option", { value: o }, String(o))))
+                     : el("input", { "data-path": `options.${k}`, "data-kind": "txt", value: v ?? "" });
+    inp.value = String(v ?? "");
+    box.append(el("label", {}, `${dd === info ? "" : dd.name + ": "}${k}`, inp));
+  }
+  box.append(el("label", { class: "chk" }, el("input", { type: "checkbox", "data-path": "bits", "data-kind": "bool", checked: !!(d && d.bits) }), "show bit-level rows"));
+  const rebuild = (keepStack) => {
+    const tmp = { ids: { 0: sel.value, 1: keepStack ? st.value : "" }, ch: {}, options: {} };
+    for (const inp of $$("#decFields [data-path^='ch.']")) if (inp.value !== "") tmp.ch[inp.dataset.path.slice(3)] = +inp.value;
+    buildSigrokFields(tmp);
+  };
+  sel.onchange = () => rebuild(false);
+  st.onchange = () => rebuild(true);
+}
 function buildDecFields(type, d) {
   const box = $("#decFields");
   box.innerHTML = "";
+  if (type === "sigrok") { buildSigrokFields(d); return; }
   for (const [path, label, kind, def] of DEC_FIELDS[type]) {
     const cur = d ? getPath(d, path) : undefined;
     let input;
@@ -419,12 +471,14 @@ $("#dlgDecoder").addEventListener("close", () => {
     const taken = new Set(UI.decoders.filter((x) => x !== d).map((x) => x.name));
     for (let i = 2; taken.has(name); i++) name = name.replace(/ \d+$/, "") + " " + i;
     d.name = name;
+    if (type === "sigrok") { d.ids = {}; d.ch = {}; d.options = {}; }   // rebuilt from the form
     for (const inp of $$("#decFields [data-path]")) {
       const k = inp.dataset.kind;
       let val = k === "bool" ? inp.checked : inp.value;
       if (k === "num") val = +val;
       else if (k === "ch") val = val === "" ? "" : +val;
       else if (k === "sel" && /^\d+(\.\d+)?$/.test(val)) val = +val;
+      else if (k === "txt" && inp.dataset.path.startsWith("ids.") && !val) continue;
       setPath(d, inp.dataset.path, val);
     }
     if (!editing) UI.decoders.push(d);
@@ -504,6 +558,7 @@ async function loadAnnotations() {
     S.ann = r.ann; S.annFor = key;
     S.annByRow = {};
     for (const a of r.ann) (S.annByRow[a.row] ??= []).push(a);
+    if (decs.some((x) => x.type === "sigrok")) relayout();       // its rows are known only now
     S.previews[id] = previewText(r.ann);
     renderAnnTable(); runSearch(false); requestDraw();
     const it = $(`#capList .cap[data-id="${id}"] .prev`); if (it) it.textContent = S.previews[id];
@@ -916,8 +971,11 @@ function drawAnnRow(r) {
     ctx.moveTo(xa, yM); ctx.lineTo(xa + k, yT); ctx.lineTo(xb - k, yT); ctx.lineTo(xb, yM); ctx.lineTo(xb - k, yB); ctx.lineTo(xa + k, yB); ctx.closePath();
     ctx.globalAlpha = fc !== c ? .45 : TH.dark ? .22 : .18; ctx.fillStyle = fc; ctx.fill(); ctx.globalAlpha = 1;
     ctx.strokeStyle = c; ctx.stroke();
-    const label = a.text === " " ? "␣" : a.text;
-    const tw = measure(label);
+    let label = a.text === " " ? "␣" : a.text;
+    let tw = measure(label);
+    if (tw + 8 >= w && a.texts) {          // sigrok gives shorter forms: use the longest that fits
+      for (const t of a.texts.slice(1)) { const m = measure(t); if (m + 8 < w) { label = t; tw = m; break; } }
+    }
     if (tw + 8 < w) {
       ctx.fillStyle = TH.text;
       ctx.fillText(label, clamp((xa + xb) / 2, x0 + tw / 2 + 2, x1 - tw / 2 - 2), yM + .5);

@@ -40,8 +40,9 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
 - [x] **Several analyzers** — `ATK(device="3-9")` / `list_devices()`, web app `--device` /
   `--list-devices`, `$ATK_DEVICE` for the MCP server; one backend per analyzer (tested with one
   analyzer: selection, wrong location, default)
-- [ ] **sigrok decoders** — research running the bundled sigrok `pd.py` decoders on our captures
-  (system libsigrokdecode, or a pure-Python shim); today: export `.sr` → PulseView
+- [x] **sigrok decoders** — `atk/sigrok.py` runs installed libsigrokdecode decoders (pure-Python
+  stand-in for its `sigrokdecode` module), stacks included; web app (decoder dialog), MCP
+  (`list_sigrok_decoders`, `sigrok_decode`), `.atkdl` import; ≈ 650 k edges/s
 - [ ] **Other hardware version** (OUT endpoint `0x01`, interrupt transfers; HW 1 without PWM) —
   blocked: needs such a unit
 - [x] ~~**Firmware update**~~ — not planned: unsigned images over plain HTTP, and a failed update

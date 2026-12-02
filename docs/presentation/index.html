@@ -413,7 +413,7 @@ print(<span class="g">""</span>.join(a[<span class="g">"text"</span>] <span clas
     <div class="col" style="flex:1.15;gap:18px">
 <pre style="font-size:16px;line-height:1.5"><span class="a">AI assistant</span>  <span class="c">Claude Code, Claude Desktop, …</span>
    │  MCP (stdio)
-<span class="o">mcp_server/</span>    <span class="c">28 tools</span>
+<span class="o">mcp_server/</span>    <span class="c">30 tools</span>
    │  HTTP
 <span class="g">webapp/</span> ──► browser  <span class="c">sees every capture live</span>
    │  USB
@@ -493,7 +493,7 @@ Idle high: CH01 · Idle low: CH03 … CH16
     <div class="col" style="gap:14px">
       <div class="card"><h3>✅ No vendor app</h3><p style="margin:0">ATK's connect sequence is ours; a power cycle with the fallback disabled booted fine. The "FPGA init" was a myth.</p></div>
       <div class="card"><h3>🔒 Stage &amp; serial triggers</h3><p style="margin:0"><code>0x13</code> / <code>0x14</code> — DL32 only; <code>0x14</code> decoded, never fires on the DL16 Plus.</p></div>
-      <div class="card"><h3>✅ Since then</h3><p style="margin:0">Long streams (50 s × 16 ch), glitch filter, waveform search, CAN / 1-Wire / WS2812 decoders, timed runs, <code>.bin</code> export.</p></div>
+      <div class="card"><h3>✅ Since then</h3><p style="margin:0">Long streams (50 s × 16 ch), glitch filter, waveform search, CAN / 1-Wire / WS2812 decoders, all installed <b>sigrok decoders</b>, vendor <code>.atkdl</code> files, timed runs, overflow detection.</p></div>
       <div class="card"><h3>✅ RLE long captures</h3><p style="margin:0"><code>[count][value]</code> pairs, aligned at the end: 20 s at 20 MS/s lossless. Roll mode is DL32 only.</p></div>
     </div>
   </div>

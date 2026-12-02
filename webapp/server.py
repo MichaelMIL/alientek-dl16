@@ -163,7 +163,7 @@ class Worker(threading.Thread):
     def status(self) -> dict:
         return {"state": self.state, "message": self.message, "identity": self.identity,
                 "device": P.describe_device(self.identity),
-                "location": self.dev.location if self.dev else self.srv.device,
+                "location": getattr(self.dev, "location", None) or getattr(self.srv, "device", None),
                 "continuous": self.continuous, "next_capture_in": self.next_capture_in(),
                 "recording": self.recording,
                 "rec_count": self.rec_count, "settings": self.settings, "stats": self.stats,
@@ -547,6 +547,7 @@ class Server:
         r.add_get(r"/api/captures/{id:\d+}/find", self.h_find)
         r.add_post("/api/export", self.h_export)
         r.add_post("/api/import", self.h_import)
+        r.add_get("/api/sigrok/decoders", self.h_sigrok)
         r.add_get("/api/recordings", self.h_recordings)
         r.add_post("/api/recordings/load", self.h_rec_load)
 
@@ -722,6 +723,13 @@ class Server:
             fname = f"atk_{stamp}_{len(caps)}cap_{r}_u16le.bin"
         return web.Response(body=data, content_type=ctype,
                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+    async def h_sigrok(self, req):
+        """Installed sigrok decoders (id, name, channels, options) for the decoder editor."""
+        from atk import sigrok
+        if not sigrok.available():
+            return web.json_response({"available": False, "decoders": []})
+        return web.json_response({"available": True, "decoders": await self.run_blocking(sigrok.list_decoders)})
 
     async def h_import(self, req):
         """Open an ATK-Logic session file (.atkdl, request body) as a new capture."""

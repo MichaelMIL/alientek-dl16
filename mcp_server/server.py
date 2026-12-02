@@ -1175,6 +1175,59 @@ async def import_atkdl(path: str) -> str:
 
 
 @mcp.tool()
+async def list_sigrok_decoders(search: str | None = None) -> str:
+    """Installed sigrok protocol decoders usable with sigrok_decode(): id, name, channels
+    (required / optional) and options with defaults. search filters by id, name or description."""
+    r = await get("/api/sigrok/decoders")
+    if not r["available"]:
+        return "No sigrok decoders installed (install libsigrokdecode, e.g. with PulseView)."
+    q = (search or "").lower()
+    lines = []
+    for d in r["decoders"]:
+        if q and q not in f"{d['id']} {d['name']} {d['longname']}".lower():
+            continue
+        src = "logic" if "logic" in d["inputs"] else "on " + "/".join(d["inputs"])
+        opts = ", ".join(f"{k}={v}" for k, v in d["options"].items())
+        lines.append(f"{d['id']} — {d['longname'] or d['name']} [{src}]; channels: {', '.join(d['channels']) or '—'}"
+                     + (f" (optional: {', '.join(d['optional_channels'])})" if d["optional_channels"] else "")
+                     + (f"; options: {opts}" if opts else ""))
+    return "\n".join(lines) if lines else f"no decoder matches {search!r}"
+
+
+@mcp.tool()
+async def sigrok_decode(decoders: list[str], channels: dict[str, int], options: dict[str, str] | None = None,
+                        capture_id: int | None = None, start_ms: float = 0, end_ms: float | None = None,
+                        show_bits: bool = False, limit: int = 80) -> str:
+    """Decode with installed sigrok decoders (see list_sigrok_decoders). decoders: one id or a
+    stack, e.g. ["i2c", "eeprom24xx"] or ["uart", "modbus"]; channels: decoder channel id →
+    channel 1-16, e.g. {"scl": 8, "sda": 7}; options: decoder options, e.g. {"baudrate": "9600"}.
+    start_ms/end_ms limit the range — the decoders run at about 650 k edges/s."""
+    if not decoders:
+        raise ToolError("give at least one decoder id")
+    meta = await resolve_capture(capture_id)
+    rate = rate_of(meta)
+    ch = {k: ch_ok(v) for k, v in channels.items()}
+    dec = {"type": "sigrok", "name": "→".join(decoders), "ids": decoders, "ch": ch, "options": options or {},
+           "bits": show_bits, "start": int(start_ms * rate / 1e3)}
+    if end_ms is not None:
+        dec["end"] = int(end_ms * rate / 1e3)
+    ann = (await post(f"/api/captures/{meta['id']}/decode", {"decoders": [dec]}))["ann"]
+    if not ann:
+        return "No annotations — check the channels, options and range."
+    rows = {}
+    for a in ann:
+        rows.setdefault(a["row"], []).append(a)
+    out = [f"{len(ann)} annotations in capture id {meta['id']}"]
+    for row, items in rows.items():
+        out.append(f"{row} ({len(items)}):")
+        for a in items[:limit]:
+            out.append(f"  {a['s'] / rate * 1e3:10.4f} ms  {a['text']}" + (" [error]" if a["kind"] == "err" else ""))
+        if len(items) > limit:
+            out.append(f"  … {len(items) - limit} more")
+    return "\n".join(out)
+
+
+@mcp.tool()
 async def clear_captures() -> str:
     """Delete all captures from memory (recordings on disk are kept)."""
     await request("DELETE", "/api/captures")

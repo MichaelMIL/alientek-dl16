@@ -42,9 +42,22 @@ class AtkdlFile:
     def trigger_sample(self) -> int | None:
         return None if self.trigger_ns is None else int(round(self.trigger_ns * self.rate / 1e9))
 
-    def our_decoders(self) -> list[dict]:
-        """The file's decoders that atk.analysis can run, as run_decoders() configs."""
-        return [d for d in (to_our_decoder(x) for x in self.decoders) if d]
+    def our_decoders(self, sigrok: bool = True) -> list[dict]:
+        """The file's decoders as run_decoders() configs: our own decoder where there is one,
+        otherwise (and for stacks such as I²C → 24xx EEPROM) the sigrok decoders, if installed."""
+        out = []
+        for x in self.decoders:
+            ours = to_our_decoder(x)
+            stack = to_sigrok_decoder(x) if sigrok else None
+            if ours and not (stack and len(stack["ids"]) > 1):
+                out.append(ours)
+            elif stack:
+                from atk import sigrok as G
+                if G.available() and all(any(d["id"] == i for d in G.list_decoders()) for i in stack["ids"]):
+                    out.append(stack)
+                elif ours:
+                    out.append(ours)
+        return out
 
 
 def _ini_value(text: str, key: str) -> str | None:
@@ -169,6 +182,25 @@ def to_our_decoder(entry: dict) -> dict | None:
         if pid in ("onewire_link", "onewire_network") and "owr" in ch:
             return {"type": "onewire", "name": name, "ch": {"data": ch["owr"]}, "fmt": fmt}
     return None
+
+
+def to_sigrok_decoder(entry: dict) -> dict | None:
+    """One ATK-Logic decoder file → a "sigrok" decoder config (the stored ids, channels, options)."""
+    main = entry.get("main") or {}
+    names = [main.get("first")] + list(main.get("second") or [])
+    ids, ch, opts = [], {}, {}
+    for i, nm in enumerate(n for n in names if n):
+        d = entry.get(nm)
+        if not isinstance(d, dict) or "main" not in d:
+            return None
+        ids.append(d["main"]["id"])
+        c, o = _opts(d)
+        if i == 0:
+            ch = c
+        opts.update({k: v for k, v in o.items() if v is not None})
+    if not ids or not ch:
+        return None
+    return {"type": "sigrok", "name": main.get("showText") or names[0], "ids": ids, "ch": ch, "options": opts}
 
 
 # --- writing ------------------------------------------------------------------------------

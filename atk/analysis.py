@@ -702,6 +702,20 @@ def run_decoders(signals: list[Signal], rate: float, decoders: list[dict]) -> li
                                       int(d.get("cpol", 0)), int(d.get("cpha", 0)),
                                       int(d.get("bits", 8)), d.get("order", "msb") == "msb",
                                       d.get("cs_pol", "low") == "low", d.get("fmt", "hex"), row=name)
+            elif t == "sigrok":
+                from atk import sigrok
+                ids = d.get("ids") or []
+                ids = [v for _, v in sorted(ids.items(), key=lambda kv: int(kv[0]))] if isinstance(ids, dict) else list(ids)
+                ids = [i for i in ids if i]
+                chans = {k: int(v) for k, v in (d.get("ch") or {}).items() if v not in (None, "", -1)}
+                start, end = int(d.get("start") or 0), d.get("end")
+                busy = sum(int(((signals[c].e >= start) & (signals[c].e < (end or signals[c].n))).sum())
+                           for c in set(chans.values()))
+                if busy > int(d.get("max_edges", 3_000_000)):
+                    raise ValueError(f"{busy:,} edges — too many for the sigrok decoders here "
+                                     "(≈ 650 k edges/s); decode a time window")
+                out += sigrok.decode(signals, rate, ids, chans, d.get("options") or {},
+                                     row_prefix=f"{name} · ", start=start, end=end, bits=bool(d.get("bits")))
             elif t == "i2c":
                 a, b = sig(ch.get("scl")), sig(ch.get("sda"))
                 if a is not None and b is not None:

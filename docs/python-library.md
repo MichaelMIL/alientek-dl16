@@ -396,3 +396,27 @@ atkdl.write_atkdl("out.atkdl", signals, rate, enabled=[0, 1], trigger_sample=Non
 ```
 
 Format: [protocol.md §9](protocol.md#9-atkdl-session-files).
+
+## sigrok decoders (`atk.sigrok`)
+
+Runs the protocol decoders of an installed libsigrokdecode (e.g. from PulseView:
+`/usr/share/libsigrokdecode/decoders`, or `$SIGROKDECODE_DIR`) on our captures. libsigrokdecode
+embeds its own Python, so `atk.sigrok` is a small pure-Python stand-in for its `sigrokdecode`
+module (API 3: `wait()` conditions, `put()`, `register()`, `samplenum`, `matched`) fed from the
+edge lists. The decoders themselves are not shipped here.
+
+```python
+from atk import sigrok
+sigrok.list_decoders()                                              # 112 installed here
+sigrok.decode(sigs, rate, "am230x", {"sda": 0}, {"device": "dht11"})
+sigrok.decode(sigs, rate, ["uart", "modbus"], {"rx": 1, "tx": 0}, {"baudrate": 9600})
+analysis.run_decoders(sigs, rate, [{"type": "sigrok", "name": "EEPROM", "ids": ["i2c", "eeprom24xx"],
+                                    "ch": {"scl": 7, "sda": 6}, "options": {}}])
+```
+
+Speed: about 650 k edges/s, so `start`/`end` (samples) limit long, busy captures. In
+`run_decoders`, more than 3 M edges are refused unless a window is given. Decoders that step
+sample by sample (`wait()` without conditions, e.g. WS281x) are slower still. Bit-level rows are
+hidden unless `bits=True`. Verified on the vendor captures: UART and CAN match our decoders;
+Modbus (38 CRCs correct), 24xx EEPROM, SPI flash, DHT11, USB PD and SWD decode
+(`tests/test_sigrok.py`).

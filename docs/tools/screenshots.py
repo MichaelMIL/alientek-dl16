@@ -49,6 +49,13 @@ SHOTS = [
                                "const s=document.querySelector('#search'); s.value='CH02=F';"
                                "s.dispatchEvent(new Event('input')); await __sleep(700);"
                                "document.querySelector('#zoomAct').click();", 1.0),
+    ("webapp_sigrok.png", "", "UI.decoders.forEach((d) => d.enabled = false);"
+                              "UI.decoders.push({id: 'sg', type: 'sigrok', name: 'EEPROM', enabled: true,"
+                              " ids: {0: 'i2c', 1: 'eeprom24xx'}, ch: {scl: 7, sda: 6}, options: {}});"
+                              "decodersChanged(); $('#follow').checked = false; selectCapture(S.caps.at(-1).id, false);"
+                              "await __sleep(1500); UI.hidden.fill(true); UI.hidden[6] = UI.hidden[7] = false;"
+                              "renderChannels(); relayout(); setView(4995000, 5070000);", 1.5,
+     "data/vendor_samples/eeprom_24c02_i2c.atkdl"),
     ("webapp_search.png", "act", "const s=document.querySelector('#search'); s.value='world';"
                                  "s.dispatchEvent(new Event('input'));", 1.0),
     ("webapp_trigger.png", "act", "await fetch('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'},"
@@ -98,9 +105,13 @@ async def run(url, only):
                         return m.get("result", {})
 
             await cmd("Emulation.setDeviceMetricsOverride", width=1600, height=1000, deviceScaleFactor=1, mobile=False)
-            for name, h, js, wait in SHOTS:
+            for name, h, js, wait, *pre in SHOTS:
                 if only and name not in only:
                     continue
+                if pre:                                  # open a vendor .atkdl file first
+                    with open(os.path.join(ROOT, pre[0]), "rb") as f:
+                        urllib.request.urlopen(urllib.request.Request(
+                            f"{url}/api/import?name={os.path.basename(pre[0])}", data=f.read(), method="POST"))
                 await cmd("Page.navigate", url=url + "/")
                 await asyncio.sleep(0.8)
                 await cmd("Runtime.evaluate", expression="localStorage.clear()")
