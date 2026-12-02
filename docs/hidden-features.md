@@ -74,3 +74,49 @@ state. `fpgaActive` / `fpgaDormancy` might therefore change it (untested).
   bootloader), MCU version 19, hardware version 2, level 1 = Plus.
 * **Fixed:** the FPGA version (222) and model name in the `0x10` reply are now parsed.
 * `CMD_START` is not a start command: it is `fpgaDormancy` with leftover bytes 8–15. (Name unchanged.)
+
+## 6. Second pass (2026-12-02)
+
+| Finding | Description | Use for us |
+|---------|-------------|------------|
+| `.atkdl` session files | zip: `<ch>/<ch>-<n>.bin` = 1 MB blocks of packed samples (LSB first), `<ch>/channel.ini` = sample count (line 3), `set.ini` = acquisition (`setHz`, `setTime`, trigger position, channel enables), `vernier.ini` = markers, one file per decoder = sigrok decoder settings as JSON | an importer is easy; opens vendor captures in our viewer |
+| Vendor sample captures | `/opt/apps/atk-logic/test/`: CAN 500 k, WS2812, UART, I²C EEPROM, SPI flash, Modbus, DHT11, SWD, MIPI DSI, USB PD, PWM — real signals | **real test data for our decoders**. Checked: UART ("ALIENTEK"), I²C, SPI, CAN (ID 012, 8 bytes, CRC ok), WS2812 (210 LEDs) all decode |
+| Embedded sigrok decoder engine | libsigrokdecode with its own Python 3.7 (`/opt/apps/atk-logic/atk_python`); the 208 decoders are standard sigrok `pd.py` files; `SIGROKDECODE_DIR` adds custom ones | the same decoders could run on our captures through a system libsigrokdecode, or after export to `.sr` in PulseView (works today) |
+| Stream status from the device | the receive thread logs "Stream over-capacity", "over-bandwidth" (data rate above the USB limit), "offset" frames (where uploaded buffered data belongs) and an end frame; on overflow the app crops and shows "only the last usable data" | our driver avoids these cases with `protocol.max_depth()` and reports an incomplete capture otherwise; the device's own overflow signal is not decoded |
+| Update server | `http://47.111.11.73/ATK-Prod/` — app and **firmware updates over plain HTTP** to a bare IP | security: an attacker on the network path could serve firmware; we never contact it |
+| Second hardware variant | `USBControl` flag `+0x2e` switches to OUT endpoint `0x01` with interrupt transfers and a different update wait; QML: hardware version 1 on DL16 has no PWM | our driver assumes bulk `0x02`/`0x81` (our unit: HW 2); other units may need the other path |
+| Several analyzers at once | `USBServer` binds devices to USB ports (`BindingPort`, `DeviceToFile`) so each keeps its settings | our driver opens the first `1a86:ffcc` it finds; one device per backend |
+| App settings | "use memory file" (keeps capture data in a file instead of RAM), show FPS, high resolution, Linux memory limit, decoder log level, UI zoom — all in the settings page, not hidden | — |
+
+## 7. How firmware updates arrive
+
+Read from the code only (`ConnectDevice`, `ThreadDownload`, `USBControl`); nothing was downloaded
+or sent to the device.
+
+1. **Version check.** On connect, the app fetches a text file over plain HTTP from
+   `http://47.111.11.73/ATK-Prod/` — `Version_Hardware_<…>.txt` (variants `Version_Hardware_2_…`
+   for hardware version 2 and `Version_Hardware_DL32_…`; the app itself uses `Version_<…>.txt`).
+   The reply is parsed with
+   `##version##<versions>##<x.y>##<x.y>##` `##info##<release notes>##` `##url##<links>##urlend##`.
+   If it lists a newer firmware than the device reports (MCU 19 / FPGA 222 here), the app offers
+   *Device → Update*.
+2. **Download.** The images are fetched from the same server, again over plain HTTP:
+   `logic_mcu.atk` / `logic_fpga.atk` (hardware version 1), `logic_mcu_2.atk` / `logic_fpga_2.atk`
+   (hardware version 2, our unit) or `logic_fpga_dl32.atk`.
+3. **Bootloader.** `0a 80 "ATK-LOGIC-ANALYZER"` restarts the MCU into its bootloader. The
+   device re-enumerates. Its identity then reports mode `b` (bootloader) and its bootloader
+   version.
+4. **Flashing**, separately for FPGA and MCU:
+   - Start: `0a 85 "ATK-LOGIC-ANALYZER-FPGA-V1"` (FPGA) or `0a 82 "ATK-LOGIC-ANALYZER-MCU-V1"` (MCU).
+     The device must answer `0a <cmd> 01`. The app polls 6 × 50 ms for that.
+   - Data: `0a 86` (FPGA) or `0a 83` (MCU) + length (u16) + **256 bytes** + `0b` per packet
+     (64 bytes on the interrupt-endpoint hardware). Each packet is acknowledged the same way.
+   - After the last packet the app waits 5 s (FPGA) or 1 s (MCU).
+5. **Restart.** `0a 84` reboots the MCU into the new firmware.
+
+**Integrity:** we found no checksum, hash or signature check on the downloaded image in the
+app; any check would have to happen in the device. Together with plain HTTP to a fixed IP,
+anyone who can intercept or redirect that traffic can supply firmware. If the process is
+interrupted between step 3 and 5 the device stays in bootloader mode (identity `b`); the app
+recognises that mode and reports the bootloader version, so it can likely flash it again (untested).
+Our driver refuses to boot a device in that mode.
