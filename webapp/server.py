@@ -442,10 +442,12 @@ class Worker(threading.Thread):
         # cycle = start-to-start period of a continuous run (includes the interval and the
         # host work between captures); for the first capture / single captures: capture time
         cyc = (t_cycle - prev_start) if prev_start is not None else time.monotonic() - t_cycle
-        self._cycle.append(cyc)
-        avg = sum(self._cycle) / len(self._cycle)
-        self.stats.update(captures=self.stats["captures"] + 1, cycle_s=round(avg, 3),
-                          coverage=round(min(1.0, dur / avg), 3))
+        if prev_start is not None or not (continuous and self.settings["interval_s"] > 0):
+            self._cycle.append(cyc)       # the first capture of an interval run says nothing yet
+        self.stats["captures"] += 1
+        if self._cycle:
+            avg = sum(self._cycle) / len(self._cycle)
+            self.stats.update(cycle_s=round(avg, 3), coverage=round(min(1.0, dur / avg), 3))
         if continuous:
             self.stats["run_captures"] += 1
 
