@@ -2,7 +2,7 @@
 
 A browser-based logic-analyzer front end for the ATK DL16 Plus, built on the
 [Python driver](python-library.md). Single and continuous capture, a waveform viewer with
-measurements, UART/SPI/I²C decoders, a live serial console, recording to disk and export to
+measurements, UART/SPI/I²C/CAN/1-Wire/WS2812 decoders, a live serial console, recording to disk and export to
 PulseView.
 
 ![Web app — overview with live console](images/webapp_overview.png)
@@ -57,7 +57,7 @@ Stop the server with Ctrl+C (or `pkill -f 'python3 -m webapp'` if it runs in the
 |------|--------------|
 | **Top bar** | device status, **Connect**, **Capture** (single), **Run/Stop** (continuous), **Rec** (record to disk), the current acquisition (sample rate · samples · length — click to change), live statistics (captures, cycle time, coverage), **Export**, **Recordings**, settings, theme toggle |
 | **Channels** | show/hide, colour picker, rename, and per-capture activity (edge count, or `hi`/`lo` for flat lines). `all` / `active` buttons |
-| **Decoders** | UART / SPI / I²C decoders; click one to edit, checkbox to enable |
+| **Decoders** | UART / SPI / I²C / CAN / 1-Wire / WS2812 decoders; click one to edit, checkbox to enable |
 | **Captures** | history of captures with time, gap since the previous capture, a 16-cell activity strip and a decoded-text preview. **follow** keeps the newest capture on screen |
 | **Viewer** | time ruler, channel rows, decoder rows under their channel, overview strip below |
 | **Bottom panel** | **Console** (live decoded text), **Annotations** (table of every decoded item), **Log** (server events) |
@@ -133,6 +133,9 @@ and binary.
 | **UART** | RX, TX (either optional) | baud, 5–9 data bits, parity none/even/odd, 1/1.5/2 stop bits, inverted (idle-low), MSB first, display ascii/hex/dec/bin |
 | **SPI** | CLK, MOSI, MISO, CS (CS optional) | CPOL, CPHA, word size, bit order, CS active level, display format |
 | **I²C** | SCL, SDA | display format. Shows `S`/`Sr`/`P`, `W 50` / `R 50` addresses, data, NACK |
+| **CAN** | CAN RX (logic level from the transceiver's RXD, recessive = high) | bit rate (default 500 000), sample point (0–1, default 0.75), display format. Classic CAN 2.0A/B: `SOF`, `ID 123` / `ID 1ABCDEF0 ext` (+ `RTR`), `DLC`, data bytes, `CRC` (checked), `ACK` / `NACK`, `EOF`; stuff, CRC and form errors in red |
+| **1-Wire** | Data (DQ) | overdrive, 0/1 threshold (µs, default 15), display format. `RESET`, `PRESENCE` / `no presence`, the ROM command after a reset (`SKIP ROM (CC)` …), bytes LSB first, the ROM found by a `SEARCH ROM` |
+| **WS2812** | Data (DIN) | colour order (default GRB; RGBW etc. for 4-channel LEDs), 0/1 high-time limits, reset time. One box per LED, `#RRGGBB` and filled in the LED's colour, `RESET` between frames |
 
 ![Adding an I²C decoder](images/webapp_add_decoder.png)
 

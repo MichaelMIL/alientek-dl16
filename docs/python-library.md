@@ -8,7 +8,7 @@ are separate packages built on top of it.
 |--------|--------------|
 | [`atk/protocol.py`](../atk/protocol.py) | The protocol constants: every command payload (verbatim from vendor traces) and response parsers. |
 | [`atk/driver.py`](../atk/driver.py) | Talks to the analyzer: power-up init, boot, capture, re-arm. One `libusb1` handle, async streaming. |
-| [`atk/analysis.py`](../atk/analysis.py) | Works on captured data: edge lists, waveform summaries, measurements, UART/SPI/I²C decoders, `.sr` / `.vcd` / `.csv` export. No USB dependency. |
+| [`atk/analysis.py`](../atk/analysis.py) | Works on captured data: edge lists, waveform summaries, measurements, UART/SPI/I²C/CAN/1-Wire/WS2812 decoders, `.sr` / `.vcd` / `.csv` export. No USB dependency. |
 | [`atk/recordings.py`](../atk/recordings.py) | Capture container and the on-disk recording format. |
 | [`atk/record.py`](../atk/record.py) | The [headless recorder](#atkrecord--headless-recorder) CLI. |
 
@@ -196,23 +196,60 @@ A.decode_spi(clk, mosi, miso, cs, cpol=0, cpha=0, bits=8, msb_first=True,
              cs_active_low=True, fmt="hex", row="SPI")                # mosi/miso/cs may be None
 
 A.decode_i2c(scl, sda, fmt="hex", row="I2C")    # S / Sr / P, "W 50" address, data, NACK
+
+A.decode_can(rx, rate, bitrate=500_000, sample_point=0.75,         # classic CAN 2.0A/B
+             fmt="hex", row="CAN")                                 # on the CAN_RX logic line
+
+A.decode_onewire(dq, rate, overdrive=False, threshold_us=15,       # 1-Wire, standard or
+                 fmt="hex", row="1-Wire")                          # overdrive speed
+
+A.decode_ws2812(din, rate, order="GRB", t0h_max_us=0.6,           # WS2812 / NeoPixel
+                t1h_min_us=0.6, reset_us=20, row="WS2812")
 ```
+
+* **CAN** — finds SOF (falling edge after ≥ 10.5 recessive bit times), hard-syncs on it and
+  re-anchors the bit timing on every recessive→dominant edge (±1–2 % clock drift is fine), samples
+  each bit at `sample_point`, removes stuff bits (6 equal bits → `stuff error`), parses standard
+  and extended frames: `SOF`, `ID 123` / `ID 1ABCDEF0 ext` (+ ` RTR`, `val` = ID), `DLC n`, up
+  to 8 data bytes (DLC > 8 → 8), `CRC xxxx` (CRC-15, `err="crc"` on mismatch), `ACK` / `NACK`,
+  `EOF`; broken delimiters / EOF are `err="form"`. CAN FD is not supported. `can_crc15(bits)`
+  is the checksum helper.
+* **1-Wire** — low pulses ≥ 400 µs are `RESET`, a 40–300 µs pulse starting ≤ 80 µs later is
+  `PRESENCE` (else `no presence`, err), shorter pulses (≤ 200 µs) are bit slots: low ≤
+  `threshold_us` (the master's 15 µs sample point) → 1, longer → 0. Bytes are LSB first; the
+  first byte after a reset is named if it is a ROM command (`SKIP ROM (CC)`, `MATCH ROM (55)`,
+  `READ ROM (33)`, `SEARCH ROM (F0)`, `ALARM SEARCH (EC)`, …). After a search the 64
+  bit/complement/direction triplets become one `ROM xxxxxxxxxxxxxxxx` annotation (family code
+  in the low byte). `overdrive=True` divides all times by 8. A switch to overdrive in the middle
+  of a capture is not followed.
+* **WS2812** — each high pulse is a bit (≤ `t0h_max_us` → 0, ≥ `t1h_min_us` → 1; in between or
+  > 3 µs marks the LED `err="timing"`), a low gap > `reset_us` ends a frame (`RESET`). 8 bits
+  per letter of `order`, MSB first: one annotation per LED with text `#RRGGBB` (` W40` added for
+  RGBW), `val` = 0xRRGGBB, `idx` = position in the frame and `color` (the web app fills the box
+  with it). Leftover bits at the end of a frame are `N bits` (err).
 
 `run_decoders(signals, rate, decoders)` runs a list of decoder configs (the format the web
 app sends) and returns all annotations sorted by time. Rows are named after the decoder:
 `"<name> RX"` / `"<name> TX"` for UART, `"<name> MOSI"` / `"<name> MISO"` for SPI, `"<name>"`
-for I²C. Channels are 0-based here (`1` = CH02):
+for I²C, CAN, 1-Wire and WS2812. Channels are 0-based here (`1` = CH02):
 
 ```python
 A.run_decoders(sigs, 20e6, [
     {"type": "uart", "name": "GPS", "ch": {"rx": 1}, "baud": 9600},
     {"type": "spi",  "name": "FLASH", "ch": {"clk": 4, "mosi": 5, "miso": 6, "cs": 7}, "cpol": 0, "cpha": 0},
     {"type": "i2c",  "name": "IMU", "ch": {"scl": 8, "sda": 9}},
+    {"type": "can",  "name": "CAN", "ch": {"rx": 10}, "bitrate": 500000, "sample_point": 0.75},
+    {"type": "onewire", "name": "DS18B20", "ch": {"data": 11}, "overdrive": False},
+    {"type": "ws2812", "name": "LEDS", "ch": {"data": 12}, "order": "GRB"},
 ])
 ```
 
-All three decoders are tested on synthetic signals (8E1 UART, inverted UART, SPI mode 0,
-I²C with ACK/NACK), and UART on real captures.
+[`tests/test_decoders.py`](../tests/test_decoders.py) (`python3 tests/test_decoders.py`, also
+runs under pytest) checks the decoders on synthetic signals: CAN standard / extended / RTR frames
+with stuffing, DLC > 8, an independently computed CRC, a corrupted CRC, a missing ACK, a stuff
+error and ±1 % bit-rate drift; 1-Wire reset / presence, ROM commands, read and write slots, a
+SEARCH ROM and overdrive; WS2812 frames in GRB and RGBW; UART 8E1, SPI mode 0, I²C; and UART
+`hello world` on the reference recording.
 
 ### Exporters
 

@@ -58,7 +58,7 @@ state. `fpgaActive` / `fpgaDormancy` might therefore change it (untested).
 |---------|-------------|------------|
 | Glitch filter | per channel, drop pulses up to N sample periods | **done** |
 | Waveform search | find edges / levels across channels within a time range | **done** |
-| Protocol decoders | 208 bundled sigrok-style decoders (CAN, 1-Wire, JTAG, SWD, I²S, USB …) | UART, SPI, I²C |
+| Protocol decoders | 208 bundled sigrok-style decoders (CAN, 1-Wire, JTAG, SWD, I²S, USB …) | UART, SPI, I²C; **CAN, 1-Wire, WS2812 done** |
 | Decoder stacking, table export | decoder on decoder (I²C → EEPROM), export as table | CSV of annotations only |
 | Raw binary export | `saveBinData` | no (`.sr`, `.vcd`, `.csv`) |
 | Import into a channel | load a file into one channel | no |

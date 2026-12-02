@@ -377,7 +377,8 @@ async def capture_summary(meta: dict, channels: list[int] | None = None) -> str:
 
 
 def decoder_config(protocol, rx, tx, baud, data_bits, parity, stop_bits, invert, clk, mosi, miso,
-                   cs, cpol, cpha, bits, scl, sda, fmt) -> dict:
+                   cs, cpol, cpha, bits, scl, sda, fmt, line=None, bitrate=500_000, sample_point=0.75,
+                   overdrive=False, order="GRB") -> dict:
     opt = lambda v: "" if v is None else ch_ok(v)
     if protocol == "uart":
         if rx is None and tx is None:
@@ -394,6 +395,20 @@ def decoder_config(protocol, rx, tx, baud, data_bits, parity, stop_bits, invert,
         if scl is None or sda is None:
             raise ToolError("i2c needs scl and sda")
         return {"type": "i2c", "name": "I2C", "ch": {"scl": ch_ok(scl), "sda": ch_ok(sda)}, "fmt": fmt or "hex"}
+    if protocol == "can":
+        if line is None and rx is None:
+            raise ToolError("can needs line (or rx): the CAN_RX logic channel")
+        return {"type": "can", "name": "CAN", "ch": {"rx": ch_ok(line if line is not None else rx)},
+                "bitrate": bitrate, "sample_point": sample_point, "fmt": fmt or "hex"}
+    if protocol == "onewire":
+        if line is None:
+            raise ToolError("onewire needs line (the data channel)")
+        return {"type": "onewire", "name": "1-Wire", "ch": {"data": ch_ok(line)}, "overdrive": overdrive,
+                "fmt": fmt or "hex"}
+    if protocol == "ws2812":
+        if line is None:
+            raise ToolError("ws2812 needs line (the data channel)")
+        return {"type": "ws2812", "name": "WS2812", "ch": {"data": ch_ok(line)}, "order": order}
     raise ToolError(f"unknown protocol {protocol}")
 
 
@@ -829,20 +844,25 @@ async def channel_stats(capture_id: int | None = None, channels: list[int] | Non
 
 
 @mcp.tool()
-async def decode(protocol: Literal["uart", "spi", "i2c"], capture_id: int | None = None,
+async def decode(protocol: Literal["uart", "spi", "i2c", "can", "onewire", "ws2812"], capture_id: int | None = None,
                  rx: int | None = None, tx: int | None = None, baud: int = 115200, data_bits: int = 8,
                  parity: Literal["none", "even", "odd"] = "none", stop_bits: float = 1, invert: bool = False,
                  clk: int | None = None, mosi: int | None = None, miso: int | None = None, cs: int | None = None,
                  cpol: int = 0, cpha: int = 0, bits: int = 8,
                  scl: int | None = None, sda: int | None = None,
+                 line: int | None = None, bitrate: int = 500_000, sample_point: float = 0.75,
+                 overdrive: bool = False, order: str = "GRB",
                  fmt: Literal["ascii", "hex", "dec", "bin"] | None = None, detail: bool = False,
                  all_captures: bool = False) -> str:
     """Decode a protocol. UART: rx and/or tx channel, baud, data_bits, parity, stop_bits,
     invert (idle-low). SPI: clk, mosi, miso, cs (optional), cpol, cpha, bits. I2C: scl, sda.
+    CAN (classic 2.0A/B, logic level CAN_RX): line, bitrate, sample_point (0-1) — ID, DLC,
+    data, CRC check, ACK. 1-Wire: line, overdrive — RESET/PRESENCE, ROM command, bytes.
+    WS2812 / NeoPixel: line, order (GRB, RGB, GRBW …) — #RRGGBB per LED, RESET between frames.
     Channels are 1-16. Returns decoded text (UART) or transactions; detail=True lists every
     item with its time. all_captures=True decodes every capture in memory in order."""
     dec = decoder_config(protocol, rx, tx, baud, data_bits, parity, stop_bits, invert, clk, mosi, miso,
-                         cs, cpol, cpha, bits, scl, sda, fmt)
+                         cs, cpol, cpha, bits, scl, sda, fmt, line, bitrate, sample_point, overdrive, order)
     metas = await captures() if all_captures else [await resolve_capture(capture_id)]
     out = []
     for meta in metas:
@@ -870,6 +890,22 @@ async def decode(protocol: Literal["uart", "spi", "i2c"], capture_id: int | None
             if errs > len(ann) / 2:
                 out.append("  ⚠ most bytes have framing/parity errors — wrong baud rate, polarity, "
                            "or a noisy line (check the ground connection)")
+        elif protocol in ("can", "onewire", "ws2812"):   # one line per frame / reset
+            frames, cur = [], []
+            for a in ann:
+                t = a["text"]
+                if t in ("SOF", "RESET") and protocol != "ws2812" and cur:
+                    frames.append(cur); cur = []
+                if t not in ("SOF", "EOF"):
+                    cur.append((a["s"], t + (f" ({a['err']})" if a.get("err") else "")))
+                if t == "RESET" and protocol == "ws2812":
+                    frames.append(cur); cur = []
+            frames += [cur] if cur else []
+            for f in frames[:200]:
+                txt = " ".join(t for _, t in f)
+                out.append(f"  {f[0][0] / rate_of(meta) * 1e3:10.4f} ms  {txt[:1000]}" + (" …" if len(txt) > 1000 else ""))
+            if len(frames) > 200:
+                out.append(f"  … {len(frames) - 200} more frames")
         else:
             byrow: dict[str, list[str]] = {}
             for a in ann:
