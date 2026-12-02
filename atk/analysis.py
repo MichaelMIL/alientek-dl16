@@ -7,7 +7,7 @@ waveform summaries, measurements and decoders cheap.
 
   * packed_edges()      packed LSB-first bits → (l0, edges)
   * Signal.wave()       per-pixel summary or exact edges for a view range
-  * decode_uart/spi/i2c protocol decoders → annotation dicts
+  * decode_uart/spi/i2c/can/onewire/ws2812  protocol decoders → annotation dicts
   * export_sr/vcd/csv/bin  file exporters (single capture or a whole session)
 """
 from __future__ import annotations
@@ -436,6 +436,243 @@ def decode_i2c(scl: Signal, sda: Signal, fmt: str = "hex", row: str = "I2C") -> 
     return out
 
 
+def _put(out: list, row: str, s, t, text: str, kind: str = "ctrl", val=None, err=None, **kw):
+    a = {"s": int(s), "e": int(t), "row": row, "text": text, "kind": kind, **kw}
+    if val is not None:
+        a["val"] = int(val)
+    if err:
+        a["err"] = err
+    out.append(a)
+
+
+def can_crc15(bits) -> int:
+    """CAN CRC-15 (poly 0x4599, init 0) over destuffed bits SOF … end of data."""
+    crc = 0
+    for b in bits:
+        x = b ^ (crc >> 14)
+        crc = (crc << 1) & 0x7FFF
+        if x:
+            crc ^= 0x4599
+    return crc
+
+
+def decode_can(sig: Signal, rate: float, bitrate: int = 500_000, sample_point: float = 0.75,
+               fmt: str = "hex", row: str = "CAN") -> list[dict]:
+    """Classic CAN 2.0A/B on the CAN_RX logic line (recessive = 1). Hard sync on SOF (falling
+    edge after ≥ 10.5 recessive bits), resync on every falling edge, bits sampled at
+    `sample_point`, stuff bits removed. Checks stuffing, CRC-15, delimiters, ACK and EOF."""
+    if not len(sig.e):
+        return []
+    from bisect import bisect_right
+    spb = rate / bitrate
+    e = sig.e.astype(np.int64)
+    after = sig.after_edge_levels()
+    fi = np.nonzero(after == 0)[0]
+    prev = np.where(fi > 0, e[np.maximum(fi - 1, 0)], 0)
+    sofs = e[fi[e[fi] - prev >= 10.5 * spb]].tolist()
+    win = int(200 * spb) + 2                       # longest frame incl. stuff bits < 160 bits
+    out, done = [], -1
+    put = lambda *a, **k: _put(out, row, *a, **k)
+    num = lambda bits: int("".join(map(str, bits)), 2)
+
+    for sof in sofs:
+        if sof < done:
+            continue
+        i0, i1 = np.searchsorted(e, [sof, sof + win])
+        E = e[i0:i1].tolist()
+        F = [t for t, a in zip(E, after[i0:i1].tolist()) if a == 0]
+        base = sig.l0 ^ (int(i0) & 1)               # level before the SOF edge
+        st = [float(sof), 0]                         # nominal start of the next bit, index in F
+
+        def raw_bit():
+            """Next raw bit (level, start, end); re-anchors to a falling edge within ±½ bit."""
+            pos, j = st
+            while j < len(F) and F[j] < pos - 0.5 * spb:
+                j += 1
+            if j < len(F) and F[j] < pos + 0.5 * spb:
+                pos, j = float(F[j]), j + 1
+            t = pos + sample_point * spb
+            st[:] = pos + spb, j
+            if t >= sig.n:
+                raise EOFError
+            if t >= sof + win:                       # only on garbage (pulled back by edges)
+                raise ValueError
+            return base ^ (bisect_right(E, int(t)) & 1), pos, pos + spb
+
+        bits, bs, be = [], [], []                    # destuffed bits, their start / end samples
+        run_v, run_n, need, err, ek = -1, 0, None, None, "stuff"
+        try:
+            while need is None or len(bits) < need or run_n == 5:
+                v, s, t = raw_bit()
+                if run_n == 5:                       # stuff bit (also after the last CRC bit)
+                    if v == run_v:
+                        err = t
+                        break
+                    run_v, run_n = v, 1
+                    be[-1] = t
+                    continue
+                run_n, run_v = (run_n + 1 if v == run_v else 1), v
+                bits.append(v); bs.append(s); be.append(t)
+                if need is None and len(bits) >= 19 and bits[13] == 0:      # standard: IDE = 0
+                    ext, f_dlc, rtr = False, 15, bits[12]
+                elif need is None and len(bits) >= 39 and bits[13] == 1:    # extended: IDE = 1
+                    ext, f_dlc, rtr = True, 35, bits[32]
+                else:
+                    continue
+                dlc = num(bits[f_dlc:f_dlc + 4])
+                nd = 0 if rtr else min(dlc, 8)
+                need = f_dlc + 4 + 8 * nd + 15
+            if err is None:
+                tail = [raw_bit() for _ in range(10)]    # CRC delim, ACK slot, ACK delim, EOF ×7
+        except EOFError:
+            break
+        except ValueError:
+            err, ek = st[0], "form"
+        if err is not None:
+            put(sof, err, f"{ek} error", "err", err=ek)
+            done = err
+            continue
+        ident = (num(bits[1:12]) << 18 | num(bits[14:32])) if ext else num(bits[1:12])
+        put(sof, be[0], "SOF")
+        put(bs[1], be[32 if ext else 12], (f"ID {ident:08X} ext" if ext else f"ID {ident:03X}")
+            + (" RTR" if rtr else ""), "data", ident)
+        put(bs[f_dlc], be[f_dlc + 3], f"DLC {dlc}", val=dlc)
+        for k in range(nd):
+            a = f_dlc + 4 + 8 * k
+            b = num(bits[a:a + 8])
+            put(bs[a], be[a + 7], _fmt(b, fmt), "data", b)
+        c0 = need - 15
+        crc, calc = num(bits[c0:need]), can_crc15(bits[:c0])
+        if crc == calc:
+            put(bs[c0], be[-1], f"CRC {crc:04X}", val=crc)
+        else:
+            put(bs[c0], be[-1], f"CRC {crc:04X}≠{calc:04X}", "err", crc, "crc")
+        lv = [b[0] for b in tail]
+        if lv[0] != 1:
+            put(tail[0][1], tail[0][2], "CRC delim", "err", err="form")
+        put(tail[1][1], tail[1][2], "ACK" if lv[1] == 0 else "NACK", "ctrl" if lv[1] == 0 else "err",
+            err=None if lv[1] == 0 else "ack")
+        if lv[2] != 1:
+            put(tail[2][1], tail[2][2], "ACK delim", "err", err="form")
+        eof_ok = all(lv[3:])
+        put(tail[3][1], tail[9][2], "EOF" if eof_ok else "EOF error", "ctrl" if eof_ok else "err",
+            err=None if eof_ok else "form")
+        done = tail[9][2] if eof_ok else tail[2][2]
+    return out
+
+
+ONEWIRE_ROM = {0x33: "READ ROM", 0x55: "MATCH ROM", 0xCC: "SKIP ROM", 0xF0: "SEARCH ROM",
+               0xEC: "ALARM SEARCH", 0x3C: "OVERDRIVE SKIP", 0x69: "OVERDRIVE MATCH", 0xA5: "RESUME"}
+
+
+def decode_onewire(sig: Signal, rate: float, overdrive: bool = False, threshold_us: float = 15,
+                   fmt: str = "hex", row: str = "1-Wire") -> list[dict]:
+    """1-Wire (idle high). Low pulses ≥ 400 µs are resets (a 40–300 µs pulse starting ≤ 80 µs
+    later is the presence), up to 200 µs bit slots: low ≤ threshold_us → 1, longer → 0
+    (15 µs = the master's sample point). Bytes LSB first; the first byte after a reset is
+    the ROM command, SEARCH ROM triplets are assembled into the ROM found. overdrive=True
+    divides all times by 8."""
+    if not len(sig.e):
+        return []
+    us = rate * 1e-6 / (8 if overdrive else 1)      # samples per (scaled) µs
+    e = sig.e.astype(np.int64)
+    fi = np.nonzero(sig.after_edge_levels() == 0)[0]
+    fi = fi[fi + 1 < len(e)]                         # low pulses with their release
+    F, R = e[fi].tolist(), e[fi + 1].tolist()
+    out, bits, bt, state, i = [], [], [], "data", 0
+    put = lambda *a, **k: _put(out, row, *a, **k)
+
+    def flush():
+        if state == "search" and bits:
+            if len(bits) == 192:                     # 64 × (bit, complement, direction)
+                rom = sum(b << k for k, b in enumerate(bits[2::3]))
+                put(bt[0][0], bt[-1][1], f"ROM {rom:016X}", "data", rom)
+            else:
+                put(bt[0][0], bt[-1][1], f"search ({len(bits)} slots)")
+        elif bits:
+            put(bt[0][0], bt[-1][1], f"{len(bits)} bits", "err", err="incomplete")
+        bits.clear(); bt.clear()
+
+    while i < len(F):
+        f, r = F[i], R[i]
+        i += 1
+        if r - f >= 400 * us:                        # reset (+ presence)
+            flush()
+            put(f, r, "RESET")
+            if i < len(F) and F[i] - r <= 80 * us and 40 * us <= R[i] - F[i] <= 300 * us:
+                put(F[i], R[i], "PRESENCE")
+                i += 1
+            else:
+                put(r, r + 240 * us, "no presence", "err", err="presence")
+            state = "rom"
+            continue
+        if r - f > 200 * us:
+            flush()
+            put(f, r, "bad slot", "err", err="timing")
+            continue
+        bits.append(0 if r - f > threshold_us * us else 1)
+        bt.append((f, max(r, f + 60 * us)))
+        if state == "search":
+            if len(bits) == 192:
+                flush()
+                state = "data"
+        elif len(bits) == 8:
+            v = sum(b << k for k, b in enumerate(bits))
+            s, t = bt[0][0], bt[-1][1]
+            bits.clear(); bt.clear()
+            name = ONEWIRE_ROM.get(v) if state == "rom" else None
+            put(s, t, f"{name} ({v:02X})" if name else _fmt(v, fmt), "ctrl" if name else "data", v)
+            state = "search" if name and v in (0xF0, 0xEC) else "data"
+    flush()
+    return out
+
+
+def decode_ws2812(sig: Signal, rate: float, order: str = "GRB", t0h_max_us: float = 0.6,
+                  t1h_min_us: float = 0.6, reset_us: float = 20, row: str = "WS2812") -> list[dict]:
+    """WS2812 / NeoPixel (800 kHz, idle low). Each bit is a high pulse: ≤ t0h_max_us → 0,
+    ≥ t1h_min_us → 1 (in between or > 3 µs: timing error). A low gap > reset_us ends a frame.
+    8 bits per colour in `order` (GRB; RGBW etc. give 32 bits), MSB first. Each LED becomes
+    "#RRGGBB" with val 0xRRGGBB, idx = position in the frame, color for the viewer."""
+    if not len(sig.e):
+        return []
+    us, order = rate * 1e-6, order.upper()
+    nb = 8 * len(order)
+    e = sig.e.astype(np.int64)
+    ri = np.nonzero(sig.after_edge_levels() == 1)[0]
+    ri = ri[ri + 1 < len(e)]
+    if not len(ri):
+        return []
+    rise, fall = e[ri], e[ri + 1]
+    high = fall - rise
+    bit = (high >= t1h_min_us * us).astype(np.int64)
+    bad = ((high > t0h_max_us * us) & (high < t1h_min_us * us)) | (high > 3 * us)
+    nxt = np.concatenate((rise[1:], [sig.n]))
+    gap = nxt - fall > reset_us * us                 # a frame ends after this bit
+    ends = np.nonzero(gap)[0] + 1
+    if not len(ends) or ends[-1] != len(rise):
+        ends = np.append(ends, len(rise))
+    starts = np.concatenate(([0], ends[:-1]))
+    period = int(np.median(np.diff(rise))) if len(rise) > 1 else int(1.25 * us)
+    w = 1 << np.arange(nb, dtype=np.int64)[::-1]
+    out = []
+    put = lambda *a, **k: _put(out, row, *a, **k)
+    for a, b in zip(starts.tolist(), ends.tolist()):
+        for k in range((b - a) // nb):
+            i0, i1 = a + k * nb, a + (k + 1) * nb
+            v = int(np.dot(bit[i0:i1], w))
+            c = {ch: (v >> (nb - 8 - 8 * j)) & 0xFF for j, ch in enumerate(order)}
+            rgb = c.get("R", 0) << 16 | c.get("G", 0) << 8 | c.get("B", 0)
+            t1 = rise[i1] if i1 < b else min(rise[i1 - 1] + period, nxt[i1 - 1])
+            er = bool(bad[i0:i1].any())
+            put(rise[i0], t1, f"#{rgb:06X}" + (f" W{c['W']:02X}" if "W" in c else ""),
+                "err" if er else "data", rgb, "timing" if er else None, idx=k, color=f"#{rgb:06X}")
+        if (b - a) % nb:
+            put(rise[b - (b - a) % nb], fall[b - 1], f"{(b - a) % nb} bits", "err", err="incomplete")
+        if gap[b - 1]:
+            put(fall[b - 1], nxt[b - 1], "RESET")
+    return out
+
+
 def run_decoders(signals: list[Signal], rate: float, decoders: list[dict]) -> list[dict]:
     """decoders: [{type, name?, ch:{...}, ...params}] → annotations sorted by start."""
     out = []
@@ -466,6 +703,21 @@ def run_decoders(signals: list[Signal], rate: float, decoders: list[dict]) -> li
                 a, b = sig(ch.get("scl")), sig(ch.get("sda"))
                 if a is not None and b is not None:
                     out += decode_i2c(a, b, d.get("fmt", "hex"), row=name)
+            elif t == "can":
+                s = sig(ch.get("rx"))
+                if s is not None:
+                    out += decode_can(s, rate, int(d.get("bitrate", 500_000)),
+                                      float(d.get("sample_point", 0.75)), d.get("fmt", "hex"), row=name)
+            elif t == "onewire":
+                s = sig(ch.get("data"))
+                if s is not None:
+                    out += decode_onewire(s, rate, bool(d.get("overdrive")),
+                                          float(d.get("threshold_us", 15)), d.get("fmt", "hex"), row=name)
+            elif t == "ws2812":
+                s = sig(ch.get("data"))
+                if s is not None:
+                    out += decode_ws2812(s, rate, str(d.get("order", "GRB")), float(d.get("t0h_max_us", 0.6)),
+                                         float(d.get("t1h_min_us", 0.6)), float(d.get("reset_us", 20)), row=name)
         except Exception as e:  # a bad decoder config must not kill the request
             out.append({"s": 0, "e": 1, "row": d.get("name", "?"), "text": f"error: {e}",
                         "kind": "err"})

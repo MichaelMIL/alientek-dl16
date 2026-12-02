@@ -60,7 +60,9 @@ function load(k, d) { try { const v = localStorage.getItem("atk." + k); return v
 const PALETTE = ["#ff5d6c", "#ff8b3e", "#f5c84b", "#7bd862", "#3ccf91", "#22c3e6", "#4f8cff", "#8b7bff",
   "#c77dff", "#ff7ac6", "#e0a37a", "#b5d33d", "#4fd1c5", "#6fa8ff", "#b197fc", "#a0aec0"];
 const ACCENTS = ["#4f8cff", "#3ccf91", "#22c3e6", "#8b7bff", "#ff7ac6", "#ff8b3e", "#f5c84b", "#ff5d6c"];
-const DEC_COLORS = { uart: "#3ccf91", spi: "#f5b84b", i2c: "#b197fc" };
+const DEC_COLORS = { uart: "#3ccf91", spi: "#f5b84b", i2c: "#b197fc", can: "#ff8b3e", onewire: "#22c3e6", ws2812: "#ff7ac6" };
+const DEC_LABEL = { onewire: "1-Wire" };
+const decLabel = (t) => DEC_LABEL[t] || t.toUpperCase();
 const NCH = 16;
 
 const UI = {
@@ -296,6 +298,8 @@ function decoderRows(d) {
   if (d.type === "uart") return ["rx", "tx"].filter((r) => validCh(d.ch[r])).map((r) => ({ row: `${d.name} ${up(r)}`, anchor: +d.ch[r], dec: d }));
   if (d.type === "spi") return ["mosi", "miso"].filter((r) => validCh(d.ch[r])).map((r) => ({ row: `${d.name} ${up(r)}`, anchor: +d.ch[r], dec: d }));
   if (d.type === "i2c") return validCh(d.ch.sda) && validCh(d.ch.scl) ? [{ row: d.name, anchor: +d.ch.sda, dec: d }] : [];
+  const one = { can: "rx", onewire: "data", ws2812: "data" }[d.type];
+  if (one) return validCh(d.ch[one]) ? [{ row: d.name, anchor: +d.ch[one], dec: d }] : [];
   return [];
 }
 function decDesc(d) {
@@ -303,18 +307,21 @@ function decDesc(d) {
   if (d.type === "uart") return `${n("rx")}${validCh(d.ch.tx) ? " / " + n("tx") : ""} · ${d.baud} ${d.data_bits}${d.parity[0].toUpperCase()}${d.stop_bits}${d.invert ? " inv" : ""}`;
   if (d.type === "spi") return `CLK ${n("clk")} · mode ${d.cpol * 2 + +d.cpha} · ${d.bits}b`;
   if (d.type === "i2c") return `SCL ${n("scl")} · SDA ${n("sda")}`;
+  if (d.type === "can") return `${n("rx")} · ${d.bitrate / 1000} kbit/s`;
+  if (d.type === "onewire") return `${n("data")}${d.overdrive ? " · overdrive" : ""}`;
+  if (d.type === "ws2812") return `${n("data")} · ${d.order}`;
   return "";
 }
 function renderDecoders() {
   const list = $("#decList");
   list.innerHTML = "";
-  if (!UI.decoders.length) list.append(el("div", { class: "none" }, "No decoders — add UART, SPI or I²C."));
+  if (!UI.decoders.length) list.append(el("div", { class: "none" }, "No decoders — add UART, SPI, I²C, CAN, 1-Wire or WS2812."));
   for (const d of UI.decoders) {
     list.append(el("div", { class: "dec" + (d.enabled ? "" : " off"), onclick: () => openDecoder(d) },
       el("input", { type: "checkbox", checked: d.enabled, title: "enable",
         onclick: (e) => e.stopPropagation(),
         onchange: (e) => { d.enabled = e.target.checked; decodersChanged(); } }),
-      el("span", { class: "tag", style: `background:${decColor(d)}` }, d.type.toUpperCase()),
+      el("span", { class: "tag", style: `background:${decColor(d)}` }, decLabel(d.type).toUpperCase()),
       el("b", {}, d.name),
       el("span", { class: "desc" }, decDesc(d))));
   }
@@ -333,6 +340,13 @@ const DEC_FIELDS = {
     ["order", "Bit order", ["msb", "lsb"], "msb"], ["cs_pol", "CS active", ["low", "high"], "low"],
     ["fmt", "Display", ["hex", "dec", "ascii", "bin"], "hex"]],
   i2c: [["ch.scl", "SCL", "ch"], ["ch.sda", "SDA", "ch"], ["fmt", "Display", ["hex", "dec", "ascii", "bin"], "hex"]],
+  can: [["ch.rx", "CAN RX", "ch"], ["bitrate", "Bit rate", "num", 500000], ["sample_point", "Sample point (0–1)", "num", 0.75],
+    ["fmt", "Display", ["hex", "dec", "ascii", "bin"], "hex"]],
+  onewire: [["ch.data", "Data (DQ)", "ch"], ["threshold_us", "0/1 threshold µs", "num", 15],
+    ["fmt", "Display", ["hex", "dec", "ascii", "bin"], "hex"], ["overdrive", "Overdrive speed", "bool", false]],
+  ws2812: [["ch.data", "Data (DIN)", "ch"], ["order", "Colour order", ["GRB", "RGB", "BRG", "RBG", "GBR", "BGR", "GRBW", "RGBW"], "GRB"],
+    ["t0h_max_us", "0-bit high max µs", "num", 0.6], ["t1h_min_us", "1-bit high min µs", "num", 0.6],
+    ["reset_us", "Reset (low) µs", "num", 20]],
 };
 let editing = null;
 function getPath(o, p) { return p.split(".").reduce((a, k) => (a == null ? a : a[k]), o); }
@@ -348,7 +362,7 @@ function buildDecFields(type, d) {
         ...UI.names.map((n, i) => el("option", { value: i }, `${n}`)));
       input.value = cur ?? "";
     } else if (kind === "num") {
-      input = el("input", { type: "number", "data-path": path, "data-kind": "num", value: cur ?? def });
+      input = el("input", { type: "number", step: "any", "data-path": path, "data-kind": "num", value: cur ?? def });
     } else if (kind === "bool") {
       const cb = el("input", { type: "checkbox", "data-path": path, "data-kind": "bool", checked: !!(cur ?? def) });
       box.append(el("label", { class: "chk" }, cb, label));
@@ -366,12 +380,12 @@ function openDecoder(d) {
   $("#decType").value = d ? d.type : "uart";
   $("#decType").disabled = !!d;
   $("#decName").value = d ? d.name : "";
-  $("#decName").placeholder = (d ? d.type : "uart").toUpperCase();
+  $("#decName").placeholder = decLabel(d ? d.type : "uart");
   $("#decDelete").style.display = d ? "" : "none";
   buildDecFields($("#decType").value, d);
   $("#dlgDecoder").showModal();
 }
-$("#decType").onchange = (e) => { buildDecFields(e.target.value, null); $("#decName").placeholder = e.target.value.toUpperCase(); };
+$("#decType").onchange = (e) => { buildDecFields(e.target.value, null); $("#decName").placeholder = decLabel(e.target.value); };
 $("#decAdd").onclick = () => openDecoder(null);
 $("#dlgDecoder").addEventListener("close", () => {
   const v = $("#dlgDecoder").returnValue;
@@ -381,7 +395,7 @@ $("#dlgDecoder").addEventListener("close", () => {
   } else if (v === "save") {
     const type = $("#decType").value;
     const d = editing || { id: "d" + Date.now(), type, enabled: true, ch: {} };
-    let name = $("#decName").value.trim() || type.toUpperCase();
+    let name = $("#decName").value.trim() || decLabel(type);
     const taken = new Set(UI.decoders.filter((x) => x !== d).map((x) => x.name));
     for (let i = 2; taken.has(name); i++) name = name.replace(/ \d+$/, "") + " " + i;
     d.name = name;
@@ -872,7 +886,7 @@ function drawAnnRow(r) {
   for (let i = lo; i < list.length; i++) {
     const a = list[i]; if (a.s > S.V.end) break;
     const xa = xOf(a.s), xb = xOf(a.e), w = xb - xa;
-    const c = a.kind === "err" ? TH.err : a.kind === "ctrl" ? TH.warn : col;
+    const c = a.kind === "err" ? TH.err : a.kind === "ctrl" ? TH.warn : col, fc = a.kind === "data" && a.color || c;  // WS2812: LED colour
     if (w < 3) {
       const xi = Math.round(xa); if (xi === lastTick) continue; lastTick = xi;
       ctx.fillStyle = c; ctx.fillRect(xi, yT + 3, 1.5, yB - yT - 6); continue;
@@ -880,7 +894,7 @@ function drawAnnRow(r) {
     const k = Math.min(5, w / 3);
     ctx.beginPath();
     ctx.moveTo(xa, yM); ctx.lineTo(xa + k, yT); ctx.lineTo(xb - k, yT); ctx.lineTo(xb, yM); ctx.lineTo(xb - k, yB); ctx.lineTo(xa + k, yB); ctx.closePath();
-    ctx.globalAlpha = TH.dark ? .22 : .18; ctx.fillStyle = c; ctx.fill(); ctx.globalAlpha = 1;
+    ctx.globalAlpha = fc !== c ? .45 : TH.dark ? .22 : .18; ctx.fillStyle = fc; ctx.fill(); ctx.globalAlpha = 1;
     ctx.strokeStyle = c; ctx.stroke();
     const label = a.text === " " ? "␣" : a.text;
     const tw = measure(label);

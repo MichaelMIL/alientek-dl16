@@ -2,7 +2,7 @@
 
 [`mcp_server/server.py`](../mcp_server/server.py) is a [Model Context Protocol](https://modelcontextprotocol.io)
 server. It gives AI assistants — Claude Code, Claude Desktop or any MCP client — tools to
-configure the acquisition, capture signals, measure them, decode UART / SPI / I²C, watch a
+configure the acquisition, capture signals, measure them, decode UART / SPI / I²C / CAN / 1-Wire / WS2812, watch a
 serial line, wait for activity, export files and manage recordings.
 
 Ask things like:
@@ -105,7 +105,7 @@ start of the capture**. `capture_id` defaults to the newest capture.
 |------|--------------|
 | `list_captures(limit=20)` | recent captures: time, gap, active channels |
 | `channel_stats(capture_id, channels)` | edges, levels, high fraction, pulse widths, period, frequency, duty, periodicity, UART baud guess |
-| `decode(protocol, …)` | UART (`rx`, `tx`, `baud`, `data_bits`, `parity`, `stop_bits`, `invert`), SPI (`clk`, `mosi`, `miso`, `cs`, `cpol`, `cpha`, `bits`), I²C (`scl`, `sda`); `detail=True` lists every item with time; `all_captures=True` decodes everything in memory |
+| `decode(protocol, …)` | UART (`rx`, `tx`, `baud`, `data_bits`, `parity`, `stop_bits`, `invert`), SPI (`clk`, `mosi`, `miso`, `cs`, `cpol`, `cpha`, `bits`), I²C (`scl`, `sda`), CAN (`line` = CAN_RX, `bitrate`, `sample_point`), 1-Wire `onewire` (`line`, `overdrive`), WS2812 (`line`, `order`); CAN / 1-Wire / WS2812 print one line per frame; `detail=True` lists every item with time; `all_captures=True` decodes everything in memory |
 | `uart_monitor(channel, baud, duration_s)` | serial monitor: captures continuously for up to 120 s and returns timestamped lines |
 | `read_waveform(capture_id, channels, start_ms, end_ms, width)` | text rendering of the waveform (`‾` high, `_` low, `\|` edge, `#` busy); auto-zooms to activity |
 | `find_waveform(conditions, capture_id, start_ms, end_ms, limit)` | places where all conditions hold, e.g. `{"2": "F", "3": "1"}` |

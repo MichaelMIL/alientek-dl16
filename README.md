@@ -24,7 +24,7 @@ logic analyzer, plus a browser-based analyzer app built on it.
 * **PWM outputs** — PWM0 / PWM1, 1 Hz – 20 MHz, 5 ns resolution (verified up to 20 MHz).
 * **Continuous capture** — back-to-back captures (at the default 20 MS/s × 500 ms: every
   ~0.65 s, ~72–77 % time coverage).
-* **Decoders** — UART, SPI, I²C.
+* **Decoders** — UART, SPI, I²C, CAN, 1-Wire, WS2812 (NeoPixel).
 * **Web app** — waveform viewer with zoom/pan/cursors/measurements, live serial console,
   capture history, software trigger, recording to disk, search, light/dark themes.
 * **Export** — sigrok `.sr` (PulseView), `.vcd` (with real timing across captures), `.csv`.
@@ -120,6 +120,7 @@ docs/                documentation, presentation, images, image-generation tools
 firmware/            MicroPython test signal for a Wemos D1 mini
 legacy/              early reverse-engineering scripts (boot.py, capture.py, stream.py, …)
 tools/               Wireshark/pcap export helpers
+tests/               decoder tests (python3 tests/test_decoders.py)
 ```
 
 Each directory has its own README.
