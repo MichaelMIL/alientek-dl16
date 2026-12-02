@@ -74,6 +74,7 @@ absolute paths:
 |----------|---------|---------|
 | `ATK_URL` | `http://127.0.0.1:8080` | backend address |
 | `ATK_AUTOSTART` | `1` | `0` = never start the backend; fail if it isn't running |
+| `ATK_DEVICE` | first found | USB location of the analyzer for the auto-started backend. For several analyzers, register one MCP server per analyzer with its own `ATK_URL` port and `ATK_DEVICE` |
 | `ATK_KEEP_SERVER` | `0` | `1` = leave an auto-started backend running after the session |
 
 ---

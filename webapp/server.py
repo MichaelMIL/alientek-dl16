@@ -163,6 +163,7 @@ class Worker(threading.Thread):
     def status(self) -> dict:
         return {"state": self.state, "message": self.message, "identity": self.identity,
                 "device": P.describe_device(self.identity),
+                "location": self.dev.location if self.dev else self.srv.device,
                 "continuous": self.continuous, "next_capture_in": self.next_capture_in(),
                 "recording": self.recording,
                 "rec_count": self.rec_count, "settings": self.settings, "stats": self.stats,
@@ -384,12 +385,12 @@ class Worker(threading.Thread):
             dev = D.ATK(n_urbs=int(self.settings["urbs"]), verbose=False,
                         rearm=self.settings["rearm"], depth=int(self.settings["depth"]),
                         sample_rate=int(self.settings["sample_rate"]),
-                        threshold_v=float(self.settings["threshold_v"]))
+                        threshold_v=float(self.settings["threshold_v"]), device=self.srv.device)
             dev.open()
             dev.init(allow_atk=allow_atk)
             self.dev, self.identity = dev, dev.identity
             self._set("ready", "connected")
-            self.srv.log(f"analyzer ready ({P.describe_device(dev.identity)})")
+            self.srv.log(f"analyzer ready ({P.describe_device(dev.identity)}, USB {dev.location})")
         except Exception as e:
             self.dev = None
             self._set("error", str(e))
@@ -496,6 +497,7 @@ class Server:
         self.clients: set[web.WebSocketResponse] = set()
         self.loop: asyncio.AbstractEventLoop | None = None
         self.logbuf = collections.deque(maxlen=300)
+        self.device: str | None = os.environ.get("ATK_DEVICE") or None   # USB location, None = first
         self.worker = Worker(self)
         D.log = lambda m: self.log(m)  # route driver messages (ATK init) into the UI log
 
@@ -772,9 +774,19 @@ def main():
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--no-connect", action="store_true", help="don't connect on startup")
     ap.add_argument("--open", action="store_true", help="open the UI in a browser")
+    ap.add_argument("--device", help="USB location of the analyzer when several are plugged in "
+                                     "(e.g. 3-2; --list-devices shows them; default: the first)")
+    ap.add_argument("--list-devices", action="store_true", help="list connected analyzers and exit")
     args = ap.parse_args()
+    if args.list_devices:
+        devs = D.list_devices()
+        print("\n".join(f"{d['location']}  (bus {d['bus']}, address {d['address']})" for d in devs)
+              or "no analyzer found")
+        return
 
     srv = Server()
+    if args.device:
+        srv.device = args.device
     app = web.Application(client_max_size=1024 * 1024 * 1024)
     srv.routes(app)
 

@@ -37,8 +37,9 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
 - [x] **Device overflow** — the end frame's status byte is `01` on a memory overflow; the driver
   reports "device memory overflow". Found on the way: buffered captures can be much longer
   (the device keeps sending while it records), limits raised and verified (docs/protocol.md §7)
-- [ ] **Several analyzers** — choose the device by USB bus/port (`ATK.open(port=…)`, web app
-  `--device`), like the vendor's port binding
+- [x] **Several analyzers** — `ATK(device="3-9")` / `list_devices()`, web app `--device` /
+  `--list-devices`, `$ATK_DEVICE` for the MCP server; one backend per analyzer (tested with one
+  analyzer: selection, wrong location, default)
 - [ ] **sigrok decoders** — research running the bundled sigrok `pd.py` decoders on our captures
   (system libsigrokdecode, or a pure-Python shim); today: export `.sr` → PulseView
 - [ ] **Other hardware version** (OUT endpoint `0x01`, interrupt transfers; HW 1 without PWM) —

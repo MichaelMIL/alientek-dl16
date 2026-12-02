@@ -42,9 +42,16 @@ python3 -m webapp --open       # → http://127.0.0.1:8080
 | `--host` | `127.0.0.1` | bind address (localhost only by default — the API controls hardware) |
 | `--no-connect` | off | don't connect to the analyzer on start-up (e.g. to browse recordings) |
 | `--open` | off | open the UI in the default browser |
+| `--device` | first found | USB location of the analyzer (e.g. `3-9`) when several are plugged in; also `$ATK_DEVICE` |
+| `--list-devices` | | list connected analyzers with their USB location and exit |
 
 On start-up the server connects to the analyzer and boots it — no vendor software is
-involved. The status pill turns green (**ready · rev a fw 9.2**) when the device is booted.
+involved. The status pill turns green (**ready · DL16 Plus**; firmware versions and USB location in its
+tooltip) when the device is booted.
+
+**Several analyzers:** run one backend per analyzer, each on its own port:
+`python3 -m webapp --port 8080 --device 3-9` and `python3 -m webapp --port 8081 --device 3-10`.
+The USB location stays the same as long as each analyzer stays in the same USB socket.
 
 The front end is plain HTML/CSS/JavaScript with no build step and no internet access needed.
 Stop the server with Ctrl+C (or `pkill -f 'python3 -m webapp'` if it runs in the background).

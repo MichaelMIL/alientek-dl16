@@ -83,7 +83,7 @@ with ATK(verbose=False) as dev:
 | `DATA_FRAMES` | `9856` | data frames in a complete capture |
 | `XFER` | `16384` | bytes per bulk IN transfer |
 
-### `class ATK(n_urbs=32, verbose=True, rearm="fast", cfg1=True, drain_ms=30, depth=10_000_000, sample_rate=20_000_000, threshold_v=1.6)`
+### `class ATK(n_urbs=32, verbose=True, rearm="fast", cfg1=True, drain_ms=30, depth=10_000_000, sample_rate=20_000_000, threshold_v=1.6, device=None)`
 
 | Parameter | Meaning |
 |-----------|---------|
@@ -95,6 +95,7 @@ with ATK(verbose=False) as dev:
 | `depth` | default samples per channel per capture (rounded up to a multiple of 8) |
 | `sample_rate` | default rate in Hz — one of `atk.protocol.SAMPLE_RATES`: 1, 2, 4, 5, 10, 20, 25, 40, 50, 100, 200, 250, 500 MHz (all 16 channels) |
 | `threshold_v` | input threshold in volts, −5 … +5 |
+| `device` | USB location (`"3-9"`) of the analyzer to open when several are plugged in; default `$ATK_DEVICE` or the first one. `atk.driver.list_devices()` lists them; `dev.location` is the one opened |
 
 Use it as a context manager (`with ATK() as dev:`) or call `open()` / `close()`.
 `close()` sends STOP if a capture is in progress.

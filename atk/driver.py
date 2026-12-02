@@ -170,11 +170,32 @@ class Capture:
 # Device
 # ---------------------------------------------------------------------------
 
+def _location(dev) -> str:
+    """USB location "bus-port.port…" (stable while the analyzer stays in the same socket)."""
+    ports = dev.getPortNumberList() or []
+    return f"{dev.getBusNumber()}-" + ".".join(map(str, ports)) if ports else f"{dev.getBusNumber()}-0"
+
+
+def list_devices() -> list[dict]:
+    """Analyzers on USB: [{"location": "3-2", "bus": 3, "address": 11}, …]."""
+    out = []
+    with usb1.USBContext() as ctx:
+        for dev in ctx.getDeviceIterator(skip_on_error=True):
+            if dev.getVendorID() == VID and dev.getProductID() == PID:
+                out.append({"location": _location(dev), "bus": dev.getBusNumber(),
+                            "address": dev.getDeviceAddress()})
+    return out
+
+
 class ATK:
     def __init__(self, n_urbs: int = 32, verbose: bool = True,
                  rearm: str = "fast", cfg1: bool = True, drain_ms: int = 30,
                  depth: int = DEPTH, sample_rate: int = SAMPLE_RATE,
-                 threshold_v: float = P.DEFAULT_THRESHOLD_V):
+                 threshold_v: float = P.DEFAULT_THRESHOLD_V, device: str | None = None):
+        """device: USB location ("3-2", see list_devices()) when several analyzers are plugged
+        in; default: the first one found (or $ATK_DEVICE)."""
+        self.device = device or os.environ.get("ATK_DEVICE") or None
+        self.location: str | None = None
         self.n_urbs = n_urbs
         self.depth = depth
         self.sample_rate = sample_rate
@@ -198,9 +219,18 @@ class ATK:
     def open(self):
         self.ctx = usb1.USBContext()
         self.ctx.open()
-        self.h = self.ctx.openByVendorIDAndProductID(VID, PID, skip_on_error=True)
-        if self.h is None:
-            raise ATKError("analyzer 1a86:ffcc not found (plugged in? udev rule?)")
+        found = [d for d in self.ctx.getDeviceIterator(skip_on_error=True)
+                 if d.getVendorID() == VID and d.getProductID() == PID]
+        if self.device:
+            found = [d for d in found if _location(d) == self.device]
+        if not found:
+            self.ctx.close()
+            self.ctx = None
+            where = f" at USB location {self.device}" if self.device else ""
+            raise ATKError(f"analyzer 1a86:ffcc not found{where} (plugged in? udev rule? "
+                           f"present: {', '.join(d['location'] for d in list_devices()) or 'none'})")
+        self.location = _location(found[0])
+        self.h = found[0].open()
         try:
             if self.h.kernelDriverActive(0):
                 self.h.detachKernelDriver(0)

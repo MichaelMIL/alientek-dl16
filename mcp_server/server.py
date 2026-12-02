@@ -134,7 +134,8 @@ async def api() -> aiohttp.ClientSession:
         os.makedirs(os.path.join(ROOT, "data"), exist_ok=True)
         logf = open(os.path.join(ROOT, "data", "atk_server.log"), "a")
         log(f"starting web viewer backend (python -m webapp) on port {port}")
-        _server_proc = subprocess.Popen([sys.executable, "-m", "webapp", "--port", port],
+        dev = ["--device", os.environ["ATK_DEVICE"]] if os.environ.get("ATK_DEVICE") else []
+        _server_proc = subprocess.Popen([sys.executable, "-m", "webapp", "--port", port, *dev],
                                         cwd=ROOT, stdout=logf, stderr=subprocess.STDOUT,
                                         stdin=subprocess.DEVNULL)
     for _ in range(100):
@@ -447,7 +448,7 @@ async def analyzer_status() -> str:
     pwm_txt = ", ".join(f"PWM{k} {v['freq']:g} Hz {v['duty']:g} %" for k, v in pwm.items() if v) or "off"
     trig = acq.get("trigger") or {}
     lines = [f"State: {st['state']}" + (f" ({st['message']})" if st.get("message") else ""),
-             "Device: ATK " + (st.get("device") or "DL16 (not connected)"),
+             "Device: ATK " + (st.get("device") or "DL16 (not connected)") + (f" at USB {st['location']}" if st.get("location") else ""),
              f"Acquisition: {fr(acq['sample_rate'])}, {acq['depth']:,} samples "
              f"= {ft(acq['depth'] / acq['sample_rate'])} per capture, threshold {acq['threshold_v']} V"
              + (", RLE compression on" if acq.get("rle") else ""),
