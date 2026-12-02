@@ -28,7 +28,8 @@ Reverse-engineer the USB protocol and write a Python driver that boots and captu
 | `docs/` | Documentation + presentation + images; `docs/tools/` regenerates images. Keep in sync with code |
 | `firmware/esp_hello/` | MicroPython test signal for the D1 mini (`d1mini_backup.bin` here is gitignored — may hold Wi-Fi creds) |
 | `legacy/` | Early scripts (`boot.py`, `capture.py`, `stream.py`, `decode.py`, …) — import each other, run from inside `legacy/` |
-| `tools/` | pcap export helpers, usbmon script |
+| `tools/` | pcap export helpers, usbmon script, `usblog/` (LD_PRELOAD logger for the vendor app's USB traffic) |
+| `tests/` | offline tests (`python3 tests/test_decoders.py`, `tests/test_interval_export.py`) — run after changes |
 | `requirements.txt` | Pinned dependencies |
 
 ## Boot Sequence (6 Phases) — from Wireshark analysis
@@ -61,7 +62,7 @@ Phase 6  Capture Params        BULK EP0x02    CMD_PARAM_EF + CMD_PARAM_C9 (fire-
 ## Current State (as of 2026-11-28)
 Capture works end to end without the vendor app doing the capture: `atk.driver.ATK` boots,
 captures at 1 MS/s–1 GS/s (16 ch up to 500 MS/s, 1 GS/s ≤ 8 ch) with configurable depth, threshold, channels, hardware trigger and PWM (default 20 MS/s × 10 M, re-arm ~0.65 s). Web app (`webapp/server.py`),
-recorder (`atk/record.py`) and UART/SPI/I2C decoders are done. udev rule is installed.
+recorder (`atk/record.py`) and UART/SPI/I2C/CAN/1-Wire/WS2812 decoders are done. udev rule is installed.
 The vendor app is NOT needed (verified after a power cycle); `ATK.init(allow_atk=True)` is only an opt-in fallback.
 
 **Full documentation lives in `docs/`** (README.md at root links it):
