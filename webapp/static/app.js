@@ -33,7 +33,7 @@ function fmtFreq(f) {
   if (f >= 1e3) return (f / 1e3).toFixed(3) + " kHz";
   return f.toFixed(2) + " Hz";
 }
-const fmtBytes = (b) => b > 1e6 ? (b / 1e6).toFixed(1) + " MB" : b > 1e3 ? (b / 1e3).toFixed(0) + " kB" : b + " B";
+const fmtBytes = (b) => b > 1e9 ? (b / 1e9).toFixed(1) + " GB" : b > 1e6 ? (b / 1e6).toFixed(1) + " MB" : b > 1e3 ? (b / 1e3).toFixed(0) + " kB" : b + " B";
 const pad = (n, w = 2) => String(n).padStart(w, "0");
 function fmtWall(t, ms = true) {
   const d = new Date(t * 1000);
@@ -187,14 +187,15 @@ function setStatus(st) {
   syncSettingsForm();
   if (!$("#chanList").contains(document.activeElement)) renderChannels();
 }
-const fmtRate = (hz) => hz >= 1e6 ? `${hz / 1e6} MS/s` : `${hz / 1e3} kS/s`;
+const fmtRate = (hz) => hz >= 1e9 ? `${hz / 1e9} GS/s` : hz >= 1e6 ? `${hz / 1e6} MS/s` : `${hz / 1e3} kS/s`;
 const fmtCount = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(2)} M` : n >= 1e3 ? `${+(n / 1e3).toFixed(1)} k` : `${n}`;
-function renderAcq() {
+function renderAcq(force = false) {
   const st = S.status.settings || {};
   if (!st.sample_rate) return;
-  $("#acqRate").textContent = fmtRate(st.sample_rate);
+  const nch = recordedCount(st), dur = st.depth / st.sample_rate;
+  if (force || document.activeElement !== $("#tbRate")) fillRateSelect($("#tbRate"), nch, st.sample_rate);
+  if (force || document.activeElement !== $("#tbDur")) fillDurSelect($("#tbDur"), dur, maxDepth(st.sample_rate, nch, hasPre(st), st.rle) / st.sample_rate);
   $("#acqDepth").textContent = `${fmtCount(st.depth)} samples`;
-  $("#acqDur").textContent = fmtSec(st.depth / st.sample_rate, 0).replace(/\.0+ /, " ");
   const trig = Object.entries(st.trigger || {});
   const tb = $("#acqTrig");
   tb.hidden = !trig.length;
@@ -1308,39 +1309,127 @@ function download(blob, name) {
 // ---------------------------------------------------------------------------
 // settings
 // ---------------------------------------------------------------------------
+// ---- acquisition limits (same formula as atk.protocol.max_depth) ----
+const LIM = () => S.status.limits || { stream_bits_s: 320e6, device_bits: 3.5e9, stream_bits: 16e9, max_depth: 2e9,
+  drain: 30e6, max_channels: { "1000000000": 8 } };
+function maxDepth(rate, nch, pre, rle) {
+  const L = LIM();
+  if (rle) return L.max_depth;
+  if (!pre && rate * nch <= L.stream_bits_s) return Math.min(L.max_depth, Math.floor(L.stream_bits / nch / 8) * 8);
+  if (pre) return Math.min(L.max_depth, Math.floor(L.device_bits / nch / 8) * 8);
+  const per = nch / 8 - L.drain / rate;                   // bytes per sample that pile up in the memory
+  return Math.min(L.max_depth, Math.floor(Math.min(L.stream_bits / nch, L.device_bits / 8 / per) / 8) * 8);
+}
+const DUR_PRESETS = [1e-3, 2e-3, 5e-3, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300, 600];
+function fmtDur(t) {
+  if (t < 1e-3) return `${+(t * 1e6).toPrecision(4)} µs`;
+  if (t < 1) return `${+(t * 1000).toPrecision(4)} ms`;
+  if (t < 120) return `${+t.toPrecision(4)} s`;
+  return `${+(t / 60).toPrecision(3)} min`;
+}
+function fillRateSelect(sel, nch, cur) {
+  const L = LIM();
+  sel.innerHTML = "";
+  for (const r of S.status.rates || []) {
+    const maxch = L.max_channels[String(r)] || NCH;
+    const o = el("option", { value: r }, fmtRate(r) + (nch > maxch ? ` — max ${maxch} channels` : r * nch > L.stream_bits_s ? " · buffered" : ""));
+    o.disabled = nch > maxch;
+    sel.append(o);
+  }
+  sel.value = cur;
+}
+function fillDurSelect(sel, cur, maxS, custom = true) {
+  sel.innerHTML = "";
+  const same = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(a, b);
+  let found = false;
+  for (const t of DUR_PRESETS) {
+    if (!found && cur < t && !DUR_PRESETS.some((p) => same(p, cur))) { sel.append(el("option", { value: cur }, fmtDur(cur))); found = true; }
+    const o = el("option", { value: t }, fmtDur(t) + (t > maxS * 1.000001 ? " — too long" : ""));
+    o.disabled = t > maxS * 1.000001;
+    if (same(t, cur)) found = true;
+    sel.append(o);
+  }
+  if (!found) sel.append(el("option", { value: cur }, fmtDur(cur)));
+  if (custom) sel.append(el("option", { value: "custom" }, "custom…"));
+  sel.value = [...sel.options].find((o) => o.value !== "custom" && same(+o.value, cur))?.value ?? "custom";
+}
+const recordedCount = (st) => (st.channels || []).length || NCH;
+const hasPre = (st) => Object.keys(st.trigger || {}).length > 0 && (st.trigger_position ?? 0) > 0;
+
+// ---- settings dialog ----
+function setPane(p) {
+  for (const b of $$("#setTabs button")) b.classList.toggle("on", b.dataset.pane === p);
+  for (const sec of $$("#dlgSettings section[data-pane]")) sec.hidden = sec.dataset.pane !== p;
+}
+for (const b of $$("#setTabs button")) b.onclick = () => setPane(b.dataset.pane);
+function runMode() { return $("#setRunMode input:checked")?.value || "back"; }
+function formState() {
+  const st = S.status.settings || {};
+  const rate = +$("#setRate").value || st.sample_rate || 20e6;
+  const dur = $("#setDurSel").value === "custom" ? (+$("#setDurMs").value || 500) / 1000 : +$("#setDurSel").value;
+  const nch = $("#setRecVisible").checked ? Math.max(1, UI.hidden.filter((h) => !h).length) : NCH;
+  const pre = Object.keys(st.trigger || {}).length > 0 && (+$("#setTrigPos").value || 0) > 0;
+  return { rate, dur, nch, pre, rle: $("#setRle").checked, gapless: runMode() === "gapless" };
+}
+function updateSummary() {
+  const f = formState(), L = LIM();
+  const max = maxDepth(f.rate, f.nch, f.pre, f.rle), depth = Math.round(f.rate * f.dur);
+  const streams = f.rate * f.nch <= L.stream_bits_s;
+  const mode = f.rle ? "RLE, buffered" : f.pre ? "buffered (pre-trigger)" : streams ? "streams in real time" : "buffered on the analyzer";
+  const over = depth > max;
+  $("#setSummary").innerHTML = `<b>${fmtCount(depth)}</b> samples × <b>${f.nch}</b> ch · ${fmtBytes(depth * f.nch / 8)} raw · ${mode}`
+    + ` · max <b>${fmtDur(max / f.rate)}</b>` + (over ? ` <span class="warn">— too long</span>` : "");
+  $("#setDurHint").textContent = `= ${fmtCount(depth)} samples per channel; longest at this rate: ${fmtDur(max / f.rate)}`;
+  $("#setCapNote").textContent = f.rle
+    ? "RLE: the analyzer compresses in hardware; quiet signals allow up to 2 G samples, a busy signal fills the memory sooner and the capture ends early (marked truncated)."
+    : streams && !f.pre
+      ? `At ${fmtRate(f.rate)} × ${f.nch} channels the data streams over USB as it is sampled, so the length is limited only by host memory.`
+      : `At ${fmtRate(f.rate)} × ${f.nch} channels USB can't keep up${f.pre ? " (and a pre-trigger needs the memory)" : ""}: the analyzer buffers in its 3.5 Gbit memory and sends the data afterwards. Fewer channels allow longer captures.`;
+}
 function syncSettingsForm() {
   const st = S.status.settings || {};
-  if (document.activeElement && $("#dlgSettings").contains(document.activeElement)) return;
-  $("#setRearm").value = st.rearm || "fast";
+  if (!st.sample_rate) return;
+  if (document.activeElement && $("#dlgSettings").contains(document.activeElement) && $("#dlgSettings").open) return;
+  const nch = recordedCount(st), pre = hasPre(st), dur = st.depth / st.sample_rate;
+  fillRateSelect($("#setRate"), nch, st.sample_rate);
+  fillDurSelect($("#setDurSel"), dur, maxDepth(st.sample_rate, nch, pre, st.rle) / st.sample_rate);
+  $("#setDurMs").value = +(dur * 1000).toPrecision(6);
+  $("#setDurCustom").hidden = $("#setDurSel").value !== "custom";
+  const thrOpt = [...$("#setThrSel").options].find((o) => o.value !== "custom" && Math.abs(+o.value - st.threshold_v) < 1e-6);
+  $("#setThrSel").value = thrOpt ? thrOpt.value : "custom";
+  $("#setThr").value = st.threshold_v;
+  $("#setThrCustom").hidden = !!thrOpt;
+  $("#setRle").checked = !!st.rle;
+  $("#setRecVisible").checked = (st.channels || []).length > 0;
+  $("#setGlitch").value = Object.entries(st.glitch || {}).map(([c, ns]) => `${+c + 1}:${ns}`).join(", ");
+  const pos = Math.round((st.trigger_position ?? 0.1) * 100);
+  $("#setTrigPos").value = pos; $("#setTrigPosRange").value = pos;
+  $("#setTrigWait").value = st.trigger_timeout ?? 10;
+  const trig = Object.entries(st.trigger || {});
+  $("#setTrigList").textContent = trig.length ? "Now: " + trig.map(([c, v]) => `${UI.names[+c]} ${(TRIG.find((t) => t[0] === v) || [])[2] || v}`).join(" and ") + "." : "Now: none — captures start immediately.";
+  $("#tabTrigBadge").hidden = !trig.length; $("#tabTrigBadge").textContent = trig.length;
+  const mode = st.gapless ? "gapless" : st.interval_s > 0 ? "interval" : "back";
+  for (const r of $$("#setRunMode input")) r.checked = r.value === mode;
+  $("#setInterval").value = st.interval_s || 60;
   $("#setKeep").value = st.keep || "all";
+  $("#rowKeepCh").hidden = $("#setKeep").value !== "activity";
+  $("#rowUart").hidden = $("#setKeep").value !== "uart";
   $("#setKeepCh").value = (st.keep_channels || []).map((c) => c + 1).join(",");
   const ku = st.keep_uart || {};
   $("#setUartCh").value = (ku.ch ?? 1) + 1; $("#setUartBaud").value = ku.baud ?? 115200; $("#setUartData").value = hexToInput(ku.data || "");
   $("#setStopAct").checked = !!st.stop_on_activity;
   $("#setStopAfter").value = st.stop_after || "";
-  $("#setInterval").value = st.interval_s || "";
   $("#setMax").value = st.max_captures || 200;
-  const rates = S.status.rates || [];
-  const sel = $("#setRate");
-  if (sel.options.length !== rates.length) {
-    sel.innerHTML = "";
-    for (const r of rates) sel.append(el("option", { value: r }, fmtRate(r) + (r > 20e6 ? "  (buffered)" : "")));
-  }
-  $("#setTrigPos").value = Math.round((st.trigger_position ?? 0.1) * 100);
-  $("#setTrigWait").value = st.trigger_timeout ?? 10;
-  $("#setRecVisible").checked = (st.channels || []).length > 0;
+  $("#setRearm").value = st.rearm || "fast";
+  let on = 0;
   for (const ch of [0, 1]) {
     const p = (st.pwm || {})[String(ch)];
-    $(`#pwm${ch}State`).textContent = p ? `on · ${p.freq} Hz · ${p.duty} %` : "off";
+    $(`#pwm${ch}State`).textContent = p ? `running · ${p.freq} Hz · ${p.duty} %` : "off";
+    $(`#pwm${ch}State`).classList.toggle("on", !!p);
+    on += !!p;
   }
-  if (st.sample_rate) {
-    sel.value = st.sample_rate;
-    $("#setDurMs").value = +(st.depth / st.sample_rate * 1000).toPrecision(6);
-    $("#setThr").value = st.threshold_v;
-    $("#setRle").checked = !!st.rle;
-    $("#setGapless").checked = !!st.gapless;
-    $("#setGlitch").value = Object.entries(st.glitch || {}).map(([c, ns]) => `${+c + 1}:${ns}`).join(", ");
-  }
+  $("#tabPwmBadge").hidden = !on; $("#tabPwmBadge").textContent = "on";
+  updateSummary();
 }
 // UART match bytes: stored as hex; shown as text when printable, else as 0x…
 function hexToInput(h) {
@@ -1354,22 +1443,24 @@ function inputToHex(v) {
 }
 function pushSettings() {
   const ch = $("#setKeepCh").value.split(/[ ,]+/).map((x) => parseInt(x) - 1).filter((x) => x >= 0 && x < NCH);
-  const rate = +$("#setRate").value || 20e6;
-  const ms = Math.max(0.01, +$("#setDurMs").value || 500);
+  const f = formState();
   const glitch = {};
   for (const t of $("#setGlitch").value.split(/[\s,]+/).filter(Boolean)) {
     const m = t.match(/^(\d+):([\d.]+)$/);
     if (!m || +m[1] < 1 || +m[1] > NCH) { toast(`glitch filter: "${t}" is not channel:ns`, "error"); return; }
     glitch[m[1] - 1] = +m[2];
   }
+  const thr = $("#setThrSel").value === "custom" ? +$("#setThr").value : +$("#setThrSel").value;
   const rec = $("#setRecVisible").checked ? [...Array(NCH).keys()].filter((c) => !UI.hidden[c]) : [];
-  post("/api/settings", { sample_rate: rate, depth: Math.round(rate * ms / 1000), threshold_v: +$("#setThr").value,
+  const mode = runMode();
+  updateSummary();
+  post("/api/settings", { sample_rate: f.rate, depth: Math.round(f.rate * f.dur), threshold_v: thr,
     trigger_position: (+$("#setTrigPos").value || 0) / 100, trigger_timeout: +$("#setTrigWait").value || 10,
-    channels: rec, rle: $("#setRle").checked, glitch, gapless: $("#setGapless").checked,
+    channels: rec, rle: f.rle, glitch, gapless: mode === "gapless",
     keep_uart: { ch: (+$("#setUartCh").value || 2) - 1, baud: +$("#setUartBaud").value || 115200, data: inputToHex($("#setUartData").value) },
     rearm: $("#setRearm").value, keep: $("#setKeep").value, keep_channels: ch,
     stop_on_activity: $("#setStopAct").checked, stop_after: +$("#setStopAfter").value || 0,
-    interval_s: clamp(+$("#setInterval").value || 0, 0, 86400),
+    interval_s: mode === "interval" ? clamp(+$("#setInterval").value || 1, 0.1, 86400) : 0,
     max_captures: clamp(+$("#setMax").value || 200, 5, 5000) }).catch((e) => toast(e.message, "error"));
 }
 for (const ch of [0, 1]) {
@@ -1377,8 +1468,50 @@ for (const ch of [0, 1]) {
   $(`#pwm${ch}Stop`).onclick = () => post("/api/pwm", { channel: ch, stop: true }).catch((e) => toast(e.message, "error"));
 }
 $("#trigClear").onclick = () => post("/api/settings", { trigger: {} });
-for (const id of ["setRle", "setGapless", "setGlitch", "setUartCh", "setUartBaud", "setUartData", "setTrigPos", "setTrigWait", "setRecVisible", "setRate", "setDurMs", "setThr", "setRearm", "setKeep", "setKeepCh", "setStopAct", "setStopAfter", "setInterval", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
-$("#acqInfo").onclick = () => $("#btnSettings").click();
+for (const id of ["setRle", "setGlitch", "setUartCh", "setUartBaud", "setUartData", "setTrigWait", "setRecVisible", "setRate", "setDurMs", "setThr", "setRearm", "setKeepCh", "setStopAct", "setStopAfter", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
+$("#setRate").addEventListener("change", () => {        // keep the length within the new limit
+  const f = formState(), max = maxDepth(f.rate, f.nch, f.pre, f.rle) / f.rate;
+  if (f.dur > max) { toast(`capture length shortened to ${fmtDur(max)} (the longest at ${fmtRate(f.rate)})`, "warn"); $("#setDurMs").value = max * 1000; $("#setDurSel").value = "custom"; $("#setDurCustom").hidden = false; }
+}, true);
+$("#setDurSel").onchange = () => {
+  const custom = $("#setDurSel").value === "custom";
+  $("#setDurCustom").hidden = !custom;
+  if (custom) { $("#setDurMs").focus(); $("#setDurMs").select(); updateSummary(); } else pushSettings();
+};
+$("#setThrSel").onchange = () => {
+  const custom = $("#setThrSel").value === "custom";
+  $("#setThrCustom").hidden = !custom;
+  if (custom) $("#setThr").focus(); else pushSettings();
+};
+$("#setTrigPosRange").oninput = () => { $("#setTrigPos").value = $("#setTrigPosRange").value; updateSummary(); };
+$("#setTrigPosRange").onchange = pushSettings;
+$("#setTrigPos").onchange = () => { $("#setTrigPosRange").value = $("#setTrigPos").value; pushSettings(); };
+for (const r of $$("#setRunMode input[type=radio]")) r.onchange = pushSettings;
+$("#setInterval").onchange = () => { $("#setRunMode input[value=interval]").checked = true; pushSettings(); };
+$("#setInterval").onfocus = () => { $("#setRunMode input[value=interval]").checked = true; };
+$("#setKeep").onchange = () => { $("#rowKeepCh").hidden = $("#setKeep").value !== "activity"; $("#rowUart").hidden = $("#setKeep").value !== "uart"; pushSettings(); };
+$("#dlgSettings").addEventListener("input", updateSummary);
+
+// ---- toolbar: sample rate and capture length ----
+function pushAcq(rate, dur) {
+  const st = S.status.settings || {};
+  const max = maxDepth(rate, recordedCount(st), hasPre(st), st.rle) / rate;
+  if (dur > max * 1.000001) { toast(`capture length shortened to ${fmtDur(max)} (the longest at ${fmtRate(rate)} with these settings)`, "warn"); dur = max; }
+  post("/api/settings", { sample_rate: rate, depth: Math.max(8, Math.round(rate * dur)) }).catch((e) => toast(e.message, "error"));
+}
+$("#tbRate").onchange = () => { const st = S.status.settings || {}; pushAcq(+$("#tbRate").value, st.depth / st.sample_rate); $("#tbRate").blur(); };
+$("#tbDur").onchange = () => {
+  const st = S.status.settings || {};
+  let dur = +$("#tbDur").value;
+  if ($("#tbDur").value === "custom") {
+    const v = prompt("Capture length in milliseconds", +(st.depth / st.sample_rate * 1000).toPrecision(6));
+    if (v == null || !(+v > 0)) { renderAcq(true); return; }
+    dur = +v / 1000;
+  }
+  pushAcq(st.sample_rate, dur); $("#tbDur").blur();
+};
+for (const id of ["acqDepth", "acqRle", "acqCh"]) $("#" + id).onclick = () => { setPane("capture"); $("#btnSettings").click(); };
+$("#acqTrig").onclick = () => { setPane("trigger"); $("#btnSettings").click(); };
 $("#btnSettings").onclick = () => {
   syncSettingsForm();
   $("#setTheme").value = UI.theme; $("#setRowH").value = UI.rowH; $("#setFill").checked = UI.fill; $("#setGrid").checked = UI.grid;

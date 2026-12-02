@@ -43,6 +43,7 @@ SHOTS = [
     ("webapp_add_decoder.png", "", "document.querySelector('#decAdd').click(); await __sleep(100);"
                                    "const t=document.querySelector('#decType'); t.value='i2c'; t.dispatchEvent(new Event('change'));", 0.6),
     ("webapp_settings.png", "", "document.querySelector('#btnSettings').click();", 0.6),
+    ("webapp_settings_run.png", "", "document.querySelector('#btnSettings').click(); await __sleep(200); setPane('run');", 0.6),
     ("webapp_export_menu.png", "", "document.querySelector('#btnExport').click();", 0.5),
     ("webapp_recordings.png", "", "document.querySelector('#btnRecordings').click();", 1.0),
     ("webapp_find.png", "act", "await __fill(); const m=document.querySelector('#searchMode'); m.value='wave'; m.onchange();"
@@ -66,6 +67,13 @@ SHOTS = [
                            "await __sleep(1200); await fetch('/api/capture', {method: 'POST'}); await __sleep(3000);"
                            "setView(0, 100000); await __sleep(700); __mouse('mousemove', 760, 131); await __sleep(700);"
                            "__mouse('mousemove', 761, 131);", 1.0),
+    ("webapp_gapless.png", "", "const H = {'Content-Type': 'application/json'};"
+                               "const set = (b) => fetch('/api/settings', {method: 'POST', headers: H, body: JSON.stringify(b)});"
+                               "await set({gapless: true, trigger: {}}); await __sleep(500);"
+                               "await fetch('/api/start', {method: 'POST'}); await __sleep(4200);"
+                               "await fetch('/api/stop', {method: 'POST'}); await __sleep(1500);"
+                               "await set({gapless: false}); await __sleep(300);"
+                               "document.querySelector('#chActive').click(); setView(0, S.n);", 1.0),
     ("webapp_rle.png", "", "const H = {'Content-Type': 'application/json'};"
                            "const set = (b) => fetch('/api/settings', {method: 'POST', headers: H, body: JSON.stringify(b)});"
                            "await set({rle: true, depth: 400000000, trigger: {}}); await __sleep(500);"

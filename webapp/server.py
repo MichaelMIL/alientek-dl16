@@ -169,7 +169,11 @@ class Worker(threading.Thread):
                 "recording": self.recording,
                 "rec_count": self.rec_count, "settings": self.settings, "stats": self.stats,
                 "rate": self.settings["sample_rate"], "depth": self.settings["depth"],
-                "rates": sorted(P.SAMPLE_RATES.values())}
+                "rates": sorted(P.SAMPLE_RATES.values()),
+                "limits": {"stream_bits_s": P.STREAM_MAX_BITS_S, "device_bits": P.DEVICE_MEMORY_BITS,
+                           "stream_bits": P.MAX_STREAM_BITS, "max_depth": P.MAX_DEPTH,
+                           "drain": P.USB_DRAIN_BYTES_S,
+                           "max_channels": {str(k): v for k, v in P.MAX_CHANNELS.items()}}}
 
     def _push_status(self):
         self.srv.publish({"type": "status", **self.status()})

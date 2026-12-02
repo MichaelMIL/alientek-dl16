@@ -214,6 +214,22 @@ immediately. Between captures the stats line counts down to the next one (`next 
 **Stop** (or Cancel) ends the run at once, and a changed interval applies to the wait in
 progress. Coverage is then capture length / interval.
 
+**Toolbar:** the sample rate and the capture length are dropdowns next to the run buttons. Lengths
+that are too long for the current rate, recorded channels and mode are greyed out (e.g. 60 s at
+20 MS/s × 16 channels, where the limit is 50 s); "custom…" takes any length in ms. Rates above the
+USB streaming limit are marked "buffered". Changing the rate shortens the length if it would no
+longer fit.
+
+The **settings** (gear icon) are grouped in tabs: *Capture* (rate, length, threshold presets per
+logic family — 1.2 / 1.8 / 2.5 / 3.3 V logic, 5 V TTL / CMOS — or custom, glitch filter, recorded
+channels, RLE), *Trigger*, *Continuous run* (back to back, gap-free stream or one capture every N s;
+keep filters; stop conditions), *PWM outputs* and *Appearance*. A summary line shows samples, raw
+data size, whether the capture streams or is buffered, and the longest possible length.
+
+![Settings: continuous run](images/webapp_settings_run.png)
+
+![Gap-free run: 0.5 s captures with 0 ms gaps, coverage 100 %](images/webapp_gapless.png)
+
 Settings (gear icon) for unattended runs:
 
 | Setting | Effect |
