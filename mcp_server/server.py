@@ -371,8 +371,7 @@ async def capture_summary(meta: dict, channels: list[int] | None = None) -> str:
     if off:
         lines.append(f"Not recorded: {rng(off)}")
     if meta.get("truncated"):
-        lines.append("Truncated: the analyzer's memory filled up, the capture is shorter than requested "
-                     "(timing between channels may be off — see docs/protocol.md §7.4)")
+        lines.append("Truncated: the analyzer's memory filled up, the capture is shorter than requested")
     return "\n".join(lines)
 
 

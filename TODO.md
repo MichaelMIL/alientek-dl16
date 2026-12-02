@@ -17,6 +17,6 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
 - [x] **Software serial trigger** (UART 8N1) — `analysis.find_uart`, web app *UART match*, MCP
   `wait_for_uart`. Can miss data between captures.
 - [x] **RLE capture** — library, web app, MCP, docs, presentation (docs/protocol.md §7.4)
-  - [ ] verify channel alignment when the device memory fills up. Blocked on wiring: needs one
-    signal on two channels (second jumper PWM0 → CH04 / pin 3)
+  - [x] channel alignment when the device memory fills up: aligned at the end, verified
+    2026-12-02 (docs/protocol.md §7.4)
 - [x] ~~**Roll mode**~~ — DL32 only (manual §5.3.4); not tested on the DL16 Plus.

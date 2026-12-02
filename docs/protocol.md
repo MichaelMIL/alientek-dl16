@@ -281,8 +281,12 @@ Verified on the DL16 Plus, 2026-11-29. Same frames, but each channel's payload i
 * `depth` may exceed the normal ≈218 M samples: 400 M at 20 MS/s and 1 G at 100 MS/s came back
   complete, with every edge of a 1 kHz PWM signal exact.
 * Memory full: the device stops early at ≈500 MB of compressed data (one channel with 20 MHz
-  at 500 MS/s: 4.02 s). Channel lengths then differ by up to 2 M samples; how those channels
-  align with each other is **not verified**.
+  at 500 MS/s: ≈ 4 s). Channel lengths then differ by up to 2 M samples, and channels are
+  **still aligned at their end**. Verified 2026-12-02 with two floating inputs that pick up the
+  same noise (edges within 1–2 samples of each other). Their lengths differed by 475 688 samples.
+  The most common edge offset was exactly that difference, and it stayed constant across the
+  capture. 60 % of edges matched within 3 samples when aligned at the end, 0.4 % when aligned at
+  the start.
 * Worst case is 2 bytes per 8 samples, i.e. fast signals take twice the space.
 
 ## 8. Unknowns
@@ -294,5 +298,5 @@ Verified on the DL16 Plus, 2026-11-29. Same frames, but each channel's payload i
 | Simple trigger, channel selection, PWM | **solved** (§3.3–3.5) |
 | Power-up init | **not needed** (§2) |
 | Stage / serial triggers (`0x13`, `0x14`) | DL32 only; `0x14` decoded, never fires on the DL16 Plus (§3.3.1) |
-| RLE | **solved** (§7.4); channel alignment after memory-full not verified |
+| RLE | **solved** (§7.4), including channel alignment after memory-full |
 | Roll mode | DL32 only (manual §5.3.4) |

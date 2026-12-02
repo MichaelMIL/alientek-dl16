@@ -130,8 +130,8 @@ class Capture:
 
     @property
     def truncated(self) -> bool:
-        """RLE capture that ended early because the device memory filled up. The alignment
-        between channels is not verified in that case (lengths differ by ~1-2 M samples)."""
+        """RLE capture that ended early because the device memory filled up (channels are
+        still aligned at their end, verified 2026-12-02)."""
         return self.rle and self.nsamples < self.depth
 
     @property

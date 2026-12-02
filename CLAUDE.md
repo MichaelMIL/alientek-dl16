@@ -76,7 +76,7 @@ Keep these docs updated when the protocol understanding or the tools change.
 - [x] RLE decoded, `capture(rle=True)` (docs/protocol.md §7.4)
 - [x] RLE + software serial trigger (UART) in library, web app, MCP
 - [x] Long streams (rate × ch ≤ 320 MS/s), glitch filter, waveform search
-- [ ] RLE channel alignment after memory-full — see `TODO.md`
+- [x] RLE channel alignment after memory-full: end-aligned (verified)
 
 ## Notes
 - `usbmon` must be unloaded before running scripts (it steals IN packets): `sudo rmmod usbmon`
