@@ -19,7 +19,7 @@ jobs:
         include:
           - os: ubuntu-22.04        # older glibc: runs on more distributions
           - os: windows-latest
-          - os: macos-latest        # Apple silicon
+          - os: macos-15            # Apple silicon (a fixed image: macos-latest sat in the queue)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
