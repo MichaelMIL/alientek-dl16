@@ -160,7 +160,7 @@
     <div class="col" style="flex:1.2">
 <pre><span class="a">→</span> CMD_PROBE   0a 81 0b             <span class="c">510 B</span>
 <span class="g">←</span> ff ff ff …                       <span class="c">not ready, ask again</span>
-<span class="g">←</span> 0a 81 01 61 01 09 02 00          <span class="c">mode 'a', MCU 19, HW 2, Plus</span>
+<span class="g">←</span> 0a 81 01 61 01 09 02 00          <span class="c">app mode · MCU 19 · HW 2</span>
 <span class="a">→</span> CMD_CFG_0 / CMD_CFG_1  0a 87 0x 0b
 <span class="g">←</span> 0a 87 01 NN                      <span class="c">ack + session counter</span>
 <span class="a">→</span> CMD_FPGA    <span class="o">2048 B</span>, type 0x10
@@ -171,7 +171,7 @@
     <div class="col">
       <ul>
         <li>Responses were <b>byte-identical across sessions</b> → commands can be replayed</li>
-        <li>Short commands: only <b>8 bytes matter</b> — the other 502 are leftover host memory</li>
+        <li>Short commands: the <b>first 8 bytes</b> carry the command — the rest is mostly leftover host memory</li>
         <li><code>0xFF × 512</code> = "not ready"</li>
         <li>An ack counter survives across program runs</li>
       </ul>
@@ -366,23 +366,26 @@ buf  = 8×00 · 0a · data · 0b · crc   <span class="c">← 0b NOT in the CRC<
   <div class="row grow">
     <div class="col" style="flex:1.2;gap:16px">
 <pre><span class="a">from</span> atk.driver <span class="a">import</span> ATK
-<span class="a">from</span> atk <span class="a">import</span> analysis <span class="a">as</span> A
+<span class="a">from</span> atk <span class="a">import</span> analysis <span class="a">as</span> A, autodetect
 
 <span class="a">with</span> ATK() <span class="a">as</span> dev:
-    dev.init()            <span class="c"># boots (vendor init only if needed)</span>
-    cap = dev.capture()   <span class="c"># 16 ch, default 20 MS/s × 500 ms</span>
+    dev.init()            <span class="c"># boots the analyzer</span>
+    cap = dev.capture()   <span class="c"># 16 ch, 20 MS/s × 500 ms</span>
 
-sigs = A.signals_from_packed(cap.packed)
-uart = A.decode_uart(sigs[1], cap.rate, baud=115200)   <span class="c"># CH02</span>
-print(<span class="g">""</span>.join(a[<span class="g">"text"</span>] <span class="a">for</span> a <span class="a">in</span> uart))</pre>
-<pre><span class="g">hello world\r\n</span></pre>
+sigs = A.signals_from_capture(cap)
+uart = A.decode_uart(sigs[1], cap.rate, 115200)  <span class="c"># CH02</span>
+print(<span class="g">""</span>.join(a[<span class="g">"text"</span>] <span class="a">for</span> a <span class="a">in</span> uart))
+best = autodetect.detect(sigs, cap.rate)[<span class="g">"best"</span>]
+print(best[0][<span class="g">"label"</span>])</pre>
+<pre><span class="g">hello world\r\n
+UART 115200 8N1</span></pre>
     </div>
     <div class="col">
       <ul>
         <li>Signals stored as <b>edge lists</b> — 78 edges instead of 1.25 MB</li>
-        <li>Decoders: <b>UART · SPI · I²C</b></li>
-        <li>Export: <b>.sr</b> (PulseView), <b>.vcd</b>, <b>.csv</b></li>
-        <li><code>python3 -m atk.record</code> — headless continuous recorder</li>
+        <li>Decoders: <b>UART · SPI · I²C · CAN · 1-Wire · WS2812</b> + the 211-decoder protocol library</li>
+        <li>Export: <b>.sr</b> (PulseView), <b>.vcd</b>, <b>.csv</b>, <b>.bin</b>, <b>.atkdl</b></li>
+        <li><code>atk record</code> — headless continuous recorder</li>
       </ul>
     </div>
   </div>
@@ -563,17 +566,17 @@ Idle high: CH01 · Idle low: CH03 … CH16
 <section class="slide">
   <div class="kicker">What's next</div>
   <h2>Unlocked — and what's left</h2>
-  <div class="row grow">
-    <div class="col" style="gap:14px">
-      <div class="card"><h3>✅ Checksum &amp; capture parameters</h3><p style="margin:0">Vendor <code>gCRC32</code>; sample rate 1 MHz – 1 GHz, depth, threshold.</p></div>
-      <div class="card"><h3>✅ Hardware trigger &amp; channel selection</h3><p style="margin:0"><code>0x12</code>: per-channel edge / level, pre-trigger in buffer mode; the device sends only enabled channels.</p></div>
-      <div class="card"><h3>✅ PWM outputs</h3><p style="margin:0"><code>0x17</code> — the two boot "parameter" commands were PWM stops all along.</p></div>
+  <div class="row grow" style="font-size:17px">
+    <div class="col" style="gap:12px">
+      <div class="card"><h3>✅ Checksum &amp; capture parameters</h3><p style="margin:0;font-size:17px">Vendor <code>gCRC32</code>; sample rate 1 MHz – 1 GHz, depth, threshold.</p></div>
+      <div class="card"><h3>✅ Hardware trigger &amp; channel selection</h3><p style="margin:0;font-size:17px"><code>0x12</code>: per-channel edge / level, pre-trigger; the device sends only enabled channels.</p></div>
+      <div class="card"><h3>✅ PWM outputs</h3><p style="margin:0;font-size:17px"><code>0x17</code> — the two boot "parameter" commands were PWM stops all along.</p></div>
+      <div class="card"><h3>✅ RLE &amp; gap-free streaming</h3><p style="margin:0;font-size:17px">RLE pairs, end-aligned: 20 s at 20 MS/s lossless. Roll mode (FPGA 222): no sample lost.</p></div>
     </div>
-    <div class="col" style="gap:14px">
-      <div class="card"><h3>✅ No vendor app</h3><p style="margin:0">ATK's connect sequence is ours; a power cycle with the fallback disabled booted fine. The "FPGA init" was a myth.</p></div>
-      <div class="card"><h3>🔒 Stage &amp; serial triggers</h3><p style="margin:0"><code>0x13</code> / <code>0x14</code> — DL32 only; <code>0x14</code> decoded, never fires on the DL16 Plus.</p></div>
-      <div class="card"><h3>✅ Since then</h3><p style="margin:0">Long streams (50 s × 16 ch), glitch filter, waveform search, <b>protocol auto-detection</b>, a <b>211-decoder library</b> with custom / AI-written decoders, software triggers on any protocol, <code>.atkdl</code> files both ways (ATK-Logic opens ours), timed runs.</p></div>
-      <div class="card"><h3>✅ RLE long captures</h3><p style="margin:0"><code>[count][value]</code> pairs, aligned at the end: 20 s at 20 MS/s lossless. Roll mode works too (FPGA 222): gap-free streaming.</p></div>
+    <div class="col" style="gap:12px">
+      <div class="card"><h3>✅ No vendor app</h3><p style="margin:0;font-size:17px">ATK's connect sequence is ours — including the timed wake that keeps the LED green.</p></div>
+      <div class="card"><h3>🔒 Stage &amp; serial triggers</h3><p style="margin:0;font-size:17px"><code>0x13</code> / <code>0x14</code> — DL32 only; replaced by software triggers on any protocol.</p></div>
+      <div class="card"><h3>✅ Since then</h3><p style="margin:0;font-size:17px">Long streams, glitch filter, waveform search, <b>protocol auto-detection</b>, a <b>211-decoder library</b> with AI-written decoders, <code>.atkdl</code> both ways, release bundles for Linux / Windows / macOS.</p></div>
     </div>
   </div>
 </section>
