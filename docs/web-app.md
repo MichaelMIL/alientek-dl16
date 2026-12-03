@@ -275,8 +275,10 @@ progress. Coverage is then capture length / interval.
 **Toolbar:** the sample rate and the capture length are dropdowns next to the run buttons. Lengths
 that are too long for the current rate, recorded channels and mode are greyed out (e.g. 60 s at
 20 MS/s × 16 channels, where the limit is 50 s); "custom…" takes any length in ms. Rates above the
-USB streaming limit are marked "buffered". Changing the rate shortens the length if it would no
-longer fit.
+USB streaming limit are marked "buffered". 1 GS/s takes at most 8 channels: hide channels in the
+channel list until ≤ 8 are shown and it becomes selectable ("records the 6 shown"); picking it
+records only the shown channels (the toolbar shows "6 ch"), and showing / hiding channels then
+changes what is recorded. Changing the rate shortens the length if it would no longer fit.
 
 The **settings** (gear icon) are grouped in tabs: *Capture* (rate, length, threshold presets per
 logic family — 1.2 / 1.8 / 2.5 / 3.3 V logic, 5 V TTL / CMOS — or custom, glitch filter, recorded
@@ -300,8 +302,8 @@ Settings (gear icon) for unattended runs:
 | **Stop after N captures** | stop automatically |
 | **Capture every N s** | continuous runs: start a capture every N seconds (0 / empty = back-to-back, max 86400) |
 | **Captures kept in memory** | ring-buffer size (default 200). Captures are stored as edge lists, so even thousands of typical captures fit in memory |
-| **Sample rate** | 1 MS/s – 1 GS/s (500 MS/s on all 16 channels, 1 GS/s on ≤ 8). Above rate × channels = 320 MS/s captures are buffered on the device and take longer |
-| **Record only visible channels** | the analyzer sends only these channels — less data, faster captures, required for 1 GS/s |
+| **Sample rate** | 1 MS/s – 1 GS/s (500 MS/s on all 16 channels, 1 GS/s on ≤ 8: with at most 8 channels shown in the channel list, 1 GS/s can be picked and then records only those — the toolbar and this list say so). Above rate × channels = 320 MS/s captures are buffered on the device and take longer |
+| **Record only visible channels** | the analyzer sends only these channels — less data, faster captures, required for 1 GS/s. While it is on, showing / hiding a channel changes what is recorded |
 | **Trigger position / wait** | percentage recorded before the trigger; how long each capture waits for it |
 | **Capture length** | milliseconds per capture (depth = rate × length, 16 channels: 1 G samples while streaming, e.g. 547 M at 25 MS/s and 226 M at 500 MS/s when buffered, 218 M with a pre-trigger, 2 G with RLE; the limit is checked when you change it) |
 | **Glitch filter** | `channel:ns` list, e.g. `2:100, 3:50` — hides pulses up to that width everywhere (view, measurements, decoders, exports), also in captures already in memory; recordings keep the original data |

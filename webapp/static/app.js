@@ -258,6 +258,19 @@ function trigSelect(c) {
   sel.value = cur;
   return sel;
 }
+// shown / hidden channels changed: redraw; when only the shown channels are recorded
+// ("Record only the visible channels" or 1 GS/s), the recorded set follows
+const shownChans = () => [...Array(NCH).keys()].filter((c) => !UI.hidden[c]);
+function hiddenChanged() {
+  saveUI("hidden"); renderChannels(); relayout(); renderAcq(true);
+  const st = S.status.settings || {};
+  if (!(st.channels || []).length) return;
+  const rec = shownChans();
+  if (!rec.length || rec.join() === st.channels.join()) return;
+  const maxch = LIM().max_channels[String(st.sample_rate)] || NCH;
+  if (rec.length > maxch) { toast(`${fmtRate(st.sample_rate)} records at most ${maxch} channels — still recording ${st.channels.map((c) => UI.names[c]).join(", ")}`, "warn"); return; }
+  post("/api/settings", { channels: rec.length === NCH ? [] : rec }).catch((e) => toast(e.message, "error"));
+}
 function renderChannels() {
   const list = $("#chanList");
   list.innerHTML = "";
@@ -265,7 +278,7 @@ function renderChannels() {
     const edges = S.cap ? S.cap.edges[c] : null;
     const row = el("div", { class: "ch" + (UI.hidden[c] ? " off" : "") },
       el("input", { type: "checkbox", checked: !UI.hidden[c], title: "show / hide",
-        onchange: (e) => { UI.hidden[c] = !e.target.checked; saveUI("hidden"); renderChannels(); relayout(); } }),
+        onchange: (e) => { UI.hidden[c] = !e.target.checked; hiddenChanged(); } }),
       el("input", { type: "color", class: "sw", value: UI.colors[c], title: "colour",
         oninput: (e) => { UI.colors[c] = e.target.value; saveUI("colors"); requestDraw(); } }),
       el("input", { class: "name", value: UI.names[c], spellcheck: "false",
@@ -277,12 +290,12 @@ function renderChannels() {
     list.append(row);
   }
 }
-$("#chAll").onclick = () => { UI.hidden.fill(false); saveUI("hidden"); renderChannels(); relayout(); };
+$("#chAll").onclick = () => { UI.hidden.fill(false); hiddenChanged(); };
 $("#chActive").onclick = () => {
   if (!S.cap) return;
   const anyDec = new Set(enabledDecoders().flatMap((d) => decChans(d)));
   for (let c = 0; c < NCH; c++) UI.hidden[c] = !(S.cap.edges[c] > 0 || anyDec.has(c));
-  saveUI("hidden"); renderChannels(); relayout();
+  hiddenChanged();
 };
 
 // ---------------------------------------------------------------------------
@@ -781,7 +794,7 @@ function channelMenu(e, c) {
       UI.decoders.push({ id: "d" + Date.now().toString(36), type: "auto", name: uniqueDecName("Auto"), enabled: true, ch: {}, channels: [c], buses: true });
       decodersChanged();
     }, "a decoder that detects the protocol on every capture"),
-    item(`Hide ${chTag(c)}`, () => { UI.hidden[c] = true; saveUI("hidden"); renderChannels(); relayout(); }));
+    item(`Hide ${chTag(c)}`, () => { UI.hidden[c] = true; hiddenChanged(); }));
   m.hidden = false;
   m.style.left = Math.min(e.clientX, innerWidth - m.offsetWidth - 8) + "px";
   m.style.top = Math.min(e.clientY, innerHeight - m.offsetHeight - 8) + "px";
@@ -1624,16 +1637,27 @@ function fmtDur(t) {
   if (t < 120) return `${+t.toPrecision(4)} s`;
   return `${+(t / 60).toPrecision(3)} min`;
 }
-function fillRateSelect(sel, nch, cur) {
+function fillRateSelect(sel, nch, cur, shown = shownChans().length) {
+  // nch: channels recorded now; a rate allowing fewer (1 GS/s: 8) is offered when no more than
+  // that are shown — choosing it records only the shown ones (rateChannels)
   const L = LIM();
   sel.innerHTML = "";
   for (const r of S.status.rates || []) {
     const maxch = L.max_channels[String(r)] || NCH;
-    const o = el("option", { value: r }, fmtRate(r) + (nch > maxch ? ` — max ${maxch} channels` : r * nch > L.stream_bits_s ? " · buffered" : ""));
-    o.disabled = nch > maxch;
+    const n = nch > maxch ? shown : nch;
+    const o = el("option", { value: r }, fmtRate(r) + (n > maxch ? ` — show ≤ ${maxch} channels` : nch > maxch ? ` — records the ${n} shown` : r * n > L.stream_bits_s ? " · buffered" : ""));
+    o.disabled = n > maxch;
     sel.append(o);
   }
   sel.value = cur;
+}
+// channels to send with a new rate: null = keep; the shown channels when the rate allows fewer
+// than are recorded now
+function rateChannels(rate) {
+  const st = S.status.settings || {}, maxch = LIM().max_channels[String(rate)] || NCH;
+  if (recordedCount(st) <= maxch) return null;
+  const rec = shownChans();
+  return rec.length <= maxch ? rec : null;
 }
 function fillDurSelect(sel, cur, maxS, custom = true) {
   sel.innerHTML = "";
@@ -1688,7 +1712,7 @@ function syncSettingsForm() {
   if (!st.sample_rate) return;
   if (document.activeElement && $("#dlgSettings").contains(document.activeElement) && $("#dlgSettings").open) return;
   const nch = recordedCount(st), pre = hasPre(st), dur = st.depth / st.sample_rate;
-  fillRateSelect($("#setRate"), nch, st.sample_rate);
+  fillRateSelect($("#setRate"), nch, st.sample_rate);   // (offers 1 GS/s when ≤ 8 are shown)
   fillDurSelect($("#setDurSel"), dur, maxDepth(st.sample_rate, nch, pre, st.rle) / st.sample_rate);
   $("#setDurMs").value = +(dur * 1000).toPrecision(6);
   $("#setDurCustom").hidden = $("#setDurSel").value !== "custom";
@@ -1767,6 +1791,11 @@ for (const ch of [0, 1]) {
 $("#trigClear").onclick = () => post("/api/settings", { trigger: {} });
 for (const id of ["setRle", "setGlitch", "setUartCh", "setUartBaud", "setUartData", "setTrigWait", "setRecVisible", "setRate", "setDurMs", "setThr", "setRearm", "setKeepCh", "setStopAct", "setStopAfter", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
 $("#setRate").addEventListener("change", () => {        // keep the length within the new limit
+  const maxch = LIM().max_channels[String(+$("#setRate").value)] || NCH;
+  if (!$("#setRecVisible").checked && maxch < NCH && shownChans().length <= maxch) {
+    $("#setRecVisible").checked = true;
+    toast(`${fmtRate(+$("#setRate").value)}: recording only the ${shownChans().length} shown channels`, "ok");
+  }
   const f = formState(), max = maxDepth(f.rate, f.nch, f.pre, f.rle) / f.rate;
   if (f.dur > max) { toast(`capture length shortened to ${fmtDur(max)} (the longest at ${fmtRate(f.rate)})`, "warn"); $("#setDurMs").value = max * 1000; $("#setDurSel").value = "custom"; $("#setDurCustom").hidden = false; }
 }, true);
@@ -1792,9 +1821,12 @@ $("#dlgSettings").addEventListener("input", updateSummary);
 // ---- toolbar: sample rate and capture length ----
 function pushAcq(rate, dur) {
   const st = S.status.settings || {};
-  const max = maxDepth(rate, recordedCount(st), hasPre(st), st.rle) / rate;
+  const chans = rateChannels(rate);
+  const max = maxDepth(rate, chans ? chans.length : recordedCount(st), hasPre(st), st.rle) / rate;
   if (dur > max * 1.000001) { toast(`capture length shortened to ${fmtDur(max)} (the longest at ${fmtRate(rate)} with these settings)`, "warn"); dur = max; }
-  post("/api/settings", { sample_rate: rate, depth: Math.max(8, Math.round(rate * dur)) }).catch((e) => toast(e.message, "error"));
+  if (chans) toast(`${fmtRate(rate)}: recording only the ${chans.length} shown channels (${chans.map((c) => UI.names[c]).join(", ")})`, "ok");
+  post("/api/settings", { sample_rate: rate, depth: Math.max(8, Math.round(rate * dur)), ...(chans ? { channels: chans } : {}) })
+    .catch((e) => toast(e.message, "error"));
 }
 $("#tbRate").onchange = () => { const st = S.status.settings || {}; pushAcq(+$("#tbRate").value, st.depth / st.sample_rate); $("#tbRate").blur(); };
 $("#tbDur").onchange = () => {
