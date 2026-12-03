@@ -244,6 +244,11 @@ def test_sigrok_configs():
             print(f"FAIL sigrok {proto}: not detected")
             FAILS.append(f"sigrok {proto}")
             continue
+        have = {d["id"] for d in sigrok.list_decoders()}
+        missing = [i for i in c["decoder"]["ids"] if i not in have]
+        if missing:                    # e.g. ir_sirc exists only in ATK-Logic's decoder folder
+            print(f"skip sigrok {proto}: decoder {', '.join(missing)} not installed here")
+            continue
         ann = A.run_decoders([sig], rate, [c["decoder"]])
         txt = " | ".join(a["text"] for a in ann)
         if "cannot import" in txt:
