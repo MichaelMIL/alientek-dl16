@@ -65,7 +65,7 @@ Stop the server with Ctrl+C (or `pkill -f 'python3 -m webapp'` if it runs in the
 |------|--------------|
 | **Top bar** | device status, **Connect**, **Capture** (single), **Run/Stop** (continuous), **Rec** (record to disk), the current acquisition (sample rate · samples · length — click to change), live statistics (captures, cycle time, coverage), **Export**, **Recordings**, settings, theme toggle |
 | **Channels** | show/hide, colour picker, rename, and per-capture activity (edge count, or `hi`/`lo` for flat lines). `all` / `active` buttons |
-| **Decoders** | UART / SPI / I²C / CAN / 1-Wire / WS2812 / sigrok / Auto-detect decoders; click one to edit, checkbox to enable; **detect…** finds the protocols on the capture |
+| **Decoders** | UART / SPI / I²C / CAN / 1-Wire / WS2812 / protocol library (200+) / Auto-detect decoders; click one to edit, checkbox to enable; **detect…** finds the protocols on the capture |
 | **Captures** | history of captures with time, gap since the previous capture, a 16-cell activity strip and a decoded-text preview. **follow** keeps the newest capture on screen |
 | **Viewer** | time ruler, channel rows, decoder rows under their channel, overview strip below |
 | **Bottom panel** | **Console** (live decoded text), **Annotations** (table of every decoded item), **Log** (server events) |
@@ -150,17 +150,32 @@ and binary.
 Decoders run on the server and results are cached per capture. Decoder settings, channel
 names and colours are stored in the browser (localStorage).
 
-### sigrok decoders
+### Protocol library (200+ protocols)
 
-![sigrok decoders: I²C with the 24xx EEPROM decoder on top](images/webapp_sigrok.png)
+![Protocol library: search, base / upper layer / custom, the stack of layers](images/webapp_library.png)
 
-**Decoders → + add → sigrok decoder** offers every installed sigrok decoder (libsigrokdecode,
-e.g. from PulseView): DHT11, USB PD, SWD, JTAG, Modbus, CAN, 1-Wire, … The decoder's own channels
-and options appear in the dialog, with an optional decoder stacked on top (I²C → 24xx EEPROM,
-UART → Modbus, SPI → SPI flash). Bit-level rows are hidden unless ticked. Very busy captures
-(more than 3 M edges on the decoder's channels) are refused; zoom in or use the Python
-`start`/`end` window. Opening a vendor `.atkdl` file uses these decoders when its stored decoders
-have no built-in equivalent.
+**Decoders → + add → Protocol library** offers every protocol decoder found on the system — all
+of ATK-Logic's **Base Protocol** (90) and **Upper Layer Protocol** (90) lists, the libsigrokdecode
+set (e.g. from PulseView) and your own decoders, 211 here:
+
+- **Search** by name, chip or bus (`eeprom`, `ds18b20`, `can`) and filter **Base** (decoders that
+  read channels), **Upper layer** (decoders that stack on another one) or **Custom**.
+- Picking an upper-layer protocol builds its **stack** by itself: 24xx EEPROM → `I²C → 24xx EEPROM`,
+  DS18B20 → `1-Wire link → 1-Wire network → DS18B20`, UDP → `NRZ-I → 4B5B → Ethernet → IPv4 → UDP`.
+  Every lower layer can be swapped (e.g. a different I²C decoder), **+ layer** decodes further on
+  top, **✕** removes the top layer.
+- The channels of the bottom decoder and the options of every layer (with their descriptions)
+  follow; bit-level rows are hidden unless ticked.
+
+![The 24xx EEPROM decoder on top of I²C](images/webapp_sigrok.png)
+
+Very busy captures (more than 3 M edges on the decoder's channels) are refused; zoom in or use
+the Python `start`/`end` window. Opening a vendor `.atkdl` file uses these decoders when its
+stored decoders have no built-in equivalent.
+
+**Custom protocols:** put a decoder in the repo's `decoders/` folder (two examples are there) and
+click **Reload** at the bottom of the dialog — see [custom-decoders.md](custom-decoders.md).
+`ir_irmp` is listed but needs the native `libirmp.so` (IRMP), which ATK-Logic doesn't install.
 
 ### Waveform search
 
@@ -388,7 +403,8 @@ All bodies are JSON.
 | `POST /api/capture` | | one capture |
 | `POST /api/start` / `POST /api/stop` | | continuous capture |
 | `POST /api/captures/{id}/copy_channel` | `from_capture`, `from_ch`, `to_ch`, `align` (`start`/`trigger`), `from_trigger`, `to_trigger` | copy a channel from another capture (same rate) |
-| `GET /api/sigrok/decoders` | | installed sigrok decoders: id, name, inputs/outputs, channels, options |
+| `GET /api/sigrok/decoders` | | the protocol library: id, name, kind (`base` / `upper`), chain (lower layers), origin (`sigrok` / `atk-logic` / `custom`), channels, options with descriptions; `custom_dir` |
+| `POST /api/sigrok/reload` | | reread the decoder folders (after adding / editing a custom decoder); clears cached results |
 | `POST /api/import?name=` | body: `.atkdl` file | open it as a new capture; returns id, rate, samples, trigger, decoders |
 | `POST /api/cancel` | | abort the capture in progress and the continuous run |
 | `POST /api/settings` | any of `rearm`, `keep` (`all`/`activity`/`uart`), `keep_uart` `{ch, baud, data (hex)}`, `keep_channels`, `stop_after`, `stop_on_activity`, `interval_s` (0 … 86400 s, 0 = back-to-back), `max_captures`, `urbs`, `rle`, `glitch` `{ch: ns}` | update settings |

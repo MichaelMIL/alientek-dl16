@@ -61,7 +61,7 @@ const PALETTE = ["#ff5d6c", "#ff8b3e", "#f5c84b", "#7bd862", "#3ccf91", "#22c3e6
   "#c77dff", "#ff7ac6", "#e0a37a", "#b5d33d", "#4fd1c5", "#6fa8ff", "#b197fc", "#a0aec0"];
 const ACCENTS = ["#4f8cff", "#3ccf91", "#22c3e6", "#8b7bff", "#ff7ac6", "#ff8b3e", "#f5c84b", "#ff5d6c"];
 const DEC_COLORS = { uart: "#3ccf91", spi: "#f5b84b", i2c: "#b197fc", can: "#ff8b3e", onewire: "#22c3e6", ws2812: "#ff7ac6", sigrok: "#8fa3b8", auto: "#4fd1c5" };
-const DEC_LABEL = { onewire: "1-Wire", sigrok: "sigrok", auto: "Auto" };
+const DEC_LABEL = { onewire: "1-Wire", sigrok: "Library", auto: "Auto" };
 const decLabel = (t) => DEC_LABEL[t] || t.toUpperCase();
 const NCH = 16;
 
@@ -413,50 +413,125 @@ const DEC_FIELDS = {
 let editing = null;
 function getPath(o, p) { return p.split(".").reduce((a, k) => (a == null ? a : a[k]), o); }
 function setPath(o, p, v) { const ks = p.split("."); const last = ks.pop(); let a = o; for (const k of ks) a = a[k] ??= {}; a[last] = v; }
-// sigrok decoders: fields come from the decoder's own description (/api/sigrok/decoders)
+// protocol library: every installed decoder (/api/sigrok/decoders) — base protocols read the
+// channels, upper-layer protocols stack on others (the lower layers are filled in), custom ones
+// come from the decoders/ folder (docs/custom-decoders.md)
 let SIGROK = null;
-async function sigrokList() {
-  if (!SIGROK) { try { SIGROK = await api("/api/sigrok/decoders"); } catch (e) { SIGROK = { available: false, decoders: [] }; } }
+async function sigrokList(reload = false) {
+  if (!SIGROK || reload) {
+    try { SIGROK = reload ? await post("/api/sigrok/reload", {}) : await api("/api/sigrok/decoders"); }
+    catch (e) { SIGROK = { available: false, decoders: [] }; }
+    SIGROK.byId = Object.fromEntries((SIGROK.decoders || []).map((x) => [x.id, x]));
+  }
   return SIGROK;
 }
-async function buildSigrokFields(d) {
+const LIB = { q: "", kind: "all" };
+const libTitle = (x) => x.longname && x.longname.toLowerCase() !== x.name.toLowerCase() ? `${x.name} — ${x.longname}` : x.name;
+const libOn = (B, x) => x.kind === "upper" && x.chain && x.chain.length > 1 ? ` (on ${x.chain.slice(0, -1).map((i) => B[i]?.name || i).join(" → ")})` : "";
+function libMatch(x) {
+  if (LIB.kind === "base" && x.kind !== "base") return false;
+  if (LIB.kind === "upper" && x.kind !== "upper") return false;
+  if (LIB.kind === "custom" && x.origin !== "custom") return false;
+  const q = LIB.q.trim().toLowerCase();
+  return !q || `${x.id} ${x.name} ${x.longname} ${x.desc} ${(x.tags || []).join(" ")}`.toLowerCase().includes(q);
+}
+async function buildSigrokFields(d, reload = false) {
   const box = $("#decFields");
-  box.innerHTML = "<div class='muted'>loading decoders…</div>";
-  const L = await sigrokList();
+  box.innerHTML = "<div class='muted full'>loading protocols…</div>";
+  const L = await sigrokList(reload);
   box.innerHTML = "";
-  if (!L.available) { box.append(el("div", { class: "muted" }, "No sigrok decoders installed — install libsigrokdecode (e.g. with PulseView).")); return; }
-  const ids = [].concat(Object.values((d && d.ids) || {}));
-  const base = L.decoders.filter((x) => x.inputs.includes("logic"));
-  const cur = ids[0] || "uart";
-  const sel = el("select", { "data-path": "ids.0", "data-kind": "txt" }, ...base.map((x) => el("option", { value: x.id }, `${x.name} — ${x.longname || x.id}`)));
-  sel.value = cur;
-  box.append(el("label", {}, "Decoder", sel));
-  const info = L.decoders.find((x) => x.id === cur) || base[0];
-  const stackable = L.decoders.filter((x) => x.inputs.some((i) => info.outputs.includes(i)));
-  const st = el("select", { "data-path": "ids.1", "data-kind": "txt" }, el("option", { value: "" }, "—"), ...stackable.map((x) => el("option", { value: x.id }, x.name)));
-  st.value = ids[1] || "";
-  box.append(el("label", {}, "Stacked decoder", st));
-  for (const [i, c] of [...info.channels, ...info.optional_channels].entries()) {
-    const s = el("select", { "data-path": `ch.${c}`, "data-kind": "ch" }, el("option", { value: "" }, "—"), ...UI.names.map((n, k) => el("option", { value: k }, n)));
-    s.value = d && d.ch && validCh(d.ch[c]) ? d.ch[c] : "";
-    box.append(el("label", {}, c + (i < info.channels.length ? "" : " (optional)"), s));
-  }
-  const extra = stackable.find((x) => x.id === st.value);
-  for (const dd of [info, extra].filter(Boolean)) for (const [k, def] of Object.entries(dd.options)) {
-    const v = d && d.options && d.options[k] != null ? d.options[k] : def, vals = dd.option_values[k];
-    const inp = vals ? el("select", { "data-path": `options.${k}`, "data-kind": "txt" }, ...vals.map((o) => el("option", { value: o }, String(o))))
-                     : el("input", { "data-path": `options.${k}`, "data-kind": "txt", value: v ?? "" });
-    inp.value = String(v ?? "");
-    box.append(el("label", {}, `${dd === info ? "" : dd.name + ": "}${k}`, inp));
-  }
-  box.append(el("label", { class: "chk" }, el("input", { type: "checkbox", "data-path": "bits", "data-kind": "bool", checked: !!(d && d.bits) }), "show bit-level rows"));
-  const rebuild = (keepStack) => {
-    const tmp = { ids: { 0: sel.value, 1: keepStack ? st.value : "" }, ch: {}, options: {} };
-    for (const inp of $$("#decFields [data-path^='ch.']")) if (inp.value !== "") tmp.ch[inp.dataset.path.slice(3)] = +inp.value;
-    buildSigrokFields(tmp);
+  if (!L.available) { box.append(el("div", { class: "muted full" }, "No protocol decoders found — install libsigrokdecode (e.g. with PulseView) or ATK-Logic, or add your own to the decoders/ folder.")); return; }
+  const B = L.byId;
+  let stack = [].concat(Object.values((d && d.ids) || {})).filter((i) => i && B[i]);
+  if (!stack.length) stack = ["uart"];
+  if (B[stack[0]].kind !== "base" && B[stack[0]].chain) stack = B[stack[0]].chain.slice(0, -1).concat(stack);
+  const top = B[stack[stack.length - 1]];
+  const keep = { ch: { ...((d && d.ch) || {}) }, options: { ...((d && d.options) || {}) }, bits: !!(d && d.bits) };
+  const again = (st) => buildSigrokFields({ ids: Object.fromEntries(st.map((v, i) => [i, v])), ...keep });
+  const grab = () => {                                         // current form values survive a rebuild
+    for (const inp of $$("#decFields [data-path^='ch.']")) if (inp.value !== "") keep.ch[inp.dataset.path.slice(3)] = +inp.value;
+    for (const inp of $$("#decFields [data-path^='options.']")) keep.options[inp.dataset.path.slice(8)] = inp.value;
+    const b = $("#decFields [data-path='bits']"); if (b) keep.bits = b.checked;
   };
-  sel.onchange = () => rebuild(false);
-  st.onchange = () => rebuild(true);
+
+  // picker: search, kind filter, grouped list
+  const all = L.decoders;
+  const n = { all: all.length, base: all.filter((x) => x.kind === "base").length, upper: all.filter((x) => x.kind === "upper").length, custom: all.filter((x) => x.origin === "custom").length };
+  const search = el("input", { type: "search", class: "libsearch", placeholder: `Search ${all.length} protocols — name, chip, bus…`, value: LIB.q });
+  const seg = el("div", { class: "seg libseg" }, ...[["all", "All"], ["base", "Base"], ["upper", "Upper layer"], ["custom", "Custom"]].map(([k, t]) =>
+    el("button", { type: "button", class: LIB.kind === k ? "on" : "", onclick: () => { LIB.kind = k; grab(); again(stack); } }, t, el("span", { class: "cnt" }, String(n[k])))));
+  const list = el("select", { size: 9, class: "liblist" });
+  const fill = () => {
+    list.innerHTML = "";
+    const groups = [["Base protocols", (x) => x.kind === "base" && x.origin !== "custom"], ["Upper-layer protocols", (x) => x.kind === "upper" && x.origin !== "custom"], ["Custom", (x) => x.origin === "custom"]];
+    let hits = 0;
+    for (const [label, f] of groups) {
+      const xs = all.filter((x) => f(x) && libMatch(x));
+      if (!xs.length) continue;
+      hits += xs.length;
+      list.append(el("optgroup", { label: `${label} (${xs.length})` }, ...xs.map((x) => el("option", { value: x.id, title: x.desc || "" }, libTitle(x) + libOn(B, x) + (x.needs ? " — needs a library" : "")))));
+    }
+    if (!hits) list.append(el("option", { disabled: true }, "no protocol matches"));
+    list.value = top.id;
+  };
+  fill();
+  search.oninput = () => { LIB.q = search.value; fill(); };
+  list.onchange = () => { const x = B[list.value]; if (!x) return; grab(); again(x.chain || [x.id]); };
+  box.append(el("div", { class: "full libpick" }, el("div", { class: "libbar" }, search, seg), list));
+
+  // the chosen protocol and its stack (base → … → top)
+  const info = el("div", { class: "full libinfo" });
+  info.append(el("div", { class: "libhead" }, el("b", {}, libTitle(top)),
+    el("span", { class: `libtag ${top.origin}` }, { custom: "custom", sigrok: "sigrok", "atk-logic": "ATK-Logic" }[top.origin] || top.origin),
+    el("span", { class: "libtag" }, top.kind === "base" ? "base" : "upper layer")));
+  if (top.desc) info.append(el("div", { class: "muted small" }, top.desc));
+  if (top.needs) info.append(el("div", { class: "libwarn" }, `Needs ${top.needs} — not installed, this decoder will not run.`));
+  const chain = el("div", { class: "libchain" });
+  stack.forEach((id, k) => {
+    if (k) chain.append(el("span", { class: "arrow" }, "→"));
+    chain.append(el("input", { type: "hidden", "data-path": `ids.${k}`, "data-kind": "txt", value: id }));
+    const need = k + 1 < stack.length ? B[stack[k + 1]].inputs : null;
+    const alts = need ? all.filter((x) => x.outputs.some((o) => need.includes(o)) && (x.chain || x.kind === "base")) : [];
+    if (alts.length > 1) {
+      const s = el("select", { class: "layer", title: "lower layer" }, ...alts.map((x) => el("option", { value: x.id }, x.name)));
+      s.value = id;
+      s.onchange = () => { grab(); again((B[s.value].chain || [s.value]).concat(stack.slice(k + 1))); };
+      chain.append(s);
+    } else chain.append(el("span", { class: `layer${k === stack.length - 1 ? " top" : ""}` }, B[id].name));
+  });
+  const ups = all.filter((x) => x.inputs.some((i) => top.outputs.includes(i)));
+  if (ups.length) {
+    const s = el("select", { class: "layer add", title: "decode further on top" }, el("option", { value: "" }, "+ layer"), ...ups.map((x) => el("option", { value: x.id }, x.name)));
+    s.onchange = () => { if (s.value) { grab(); again(stack.concat([s.value])); } };
+    chain.append(s);
+  }
+  if (stack.length > 1 && B[stack[stack.length - 2]]) chain.append(el("button", { type: "button", class: "mini", title: "remove the top layer", onclick: () => { grab(); again(stack.slice(0, -1)); } }, "✕"));
+  info.append(chain);
+  box.append(info);
+  $("#decName").placeholder = top.name;
+
+  // channels of the base decoder, options of every layer
+  const base = B[stack[0]];
+  for (const [i, c] of [...base.channels, ...base.optional_channels].entries()) {
+    const s = el("select", { "data-path": `ch.${c}`, "data-kind": "ch" }, el("option", { value: "" }, "—"), ...UI.names.map((nm, k) => el("option", { value: k }, nm)));
+    s.value = validCh(keep.ch[c]) ? keep.ch[c] : "";
+    box.append(el("label", { title: base.channel_desc?.[c] || "" }, c + (i < base.channels.length ? "" : " (optional)"), s));
+  }
+  for (const id of stack) {
+    const dd = B[id], keys = Object.keys(dd.options);
+    if (!keys.length) continue;
+    if (stack.length > 1) box.append(el("div", { class: "full libsub" }, dd.name));
+    for (const k of keys) {
+      const def = dd.options[k], v = keep.options[k] != null ? keep.options[k] : def, vals = dd.option_values[k];
+      const inp = vals ? el("select", { "data-path": `options.${k}`, "data-kind": "txt" }, ...vals.map((o) => el("option", { value: o }, String(o))))
+                       : el("input", { "data-path": `options.${k}`, "data-kind": "txt", value: v ?? "" });
+      inp.value = String(v ?? "");
+      box.append(el("label", { title: dd.option_desc?.[k] || "" }, dd.option_desc?.[k] || k, inp));
+    }
+  }
+  box.append(el("label", { class: "chk full" }, el("input", { type: "checkbox", "data-path": "bits", "data-kind": "bool", checked: keep.bits }), "show bit-level rows"));
+  const reloadBtn = el("button", { type: "button", class: "mini", onclick: async () => { grab(); await buildSigrokFields({ ids: Object.fromEntries(stack.map((v, i) => [i, v])), ...keep }, true); toast(`${SIGROK.decoders.length} protocols loaded`, "ok"); } }, "Reload");
+  box.append(el("div", { class: "full libfoot muted small" }, `Your own decoders: ${L.custom_dir || "decoders/"} — `, reloadBtn));
 }
 function buildDecFields(type, d) {
   const box = $("#decFields");
@@ -504,7 +579,7 @@ $("#dlgDecoder").addEventListener("close", () => {
   } else if (v === "save") {
     const type = $("#decType").value;
     const d = editing || { id: "d" + Date.now(), type, enabled: true, ch: {} };
-    let name = $("#decName").value.trim() || decLabel(type);
+    let name = $("#decName").value.trim() || $("#decName").placeholder || decLabel(type);
     const taken = new Set(UI.decoders.filter((x) => x !== d).map((x) => x.name));
     for (let i = 2; taken.has(name); i++) name = name.replace(/ \d+$/, "") + " " + i;
     d.name = name;

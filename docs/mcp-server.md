@@ -125,8 +125,8 @@ start of the capture**. `capture_id` defaults to the newest capture.
 | `recording(on)` | save every new capture to `data/recordings/` |
 | `list_recordings()` / `load_recording(name)` | browse and load saved sessions |
 | `copy_channel(from_capture_id, from_channel, to_channel, to_capture_id, align)` | copy a channel from another capture (same rate), e.g. from an opened `.atkdl` file; `align="trigger"` lines up the trigger points |
-| `list_sigrok_decoders(search)` | installed sigrok decoders with channels and options |
-| `sigrok_decode(decoders, channels, options, capture_id, start_ms, end_ms, show_bits, limit)` | run a sigrok decoder or stack, e.g. `["uart", "modbus"]` with `{"rx": 2}` and `{"baudrate": "9600"}` |
+| `list_sigrok_decoders(search, kind, reload)` | the protocol library (211 decoders: ATK-Logic's base and upper-layer protocols, libsigrokdecode, custom ones from `decoders/`), grouped base / upper layer / custom, with channels, options and the lower layers of each upper-layer protocol; `reload=True` rereads the folders |
+| `sigrok_decode(decoders, channels, options, capture_id, start_ms, end_ms, show_bits, limit)` | run a decoder or stack — an upper-layer id alone gets its lower layers (`["eeprom24xx"]` = `["i2c", "eeprom24xx"]`), e.g. `["uart", "modbus"]` with `{"rx": 2}` and `{"baudrate": "9600"}` |
 | `import_atkdl(path)` | open an ATK-Logic session file and decode it with its stored decoders (vendor examples: `data/vendor_samples/`) |
 | `clear_captures()` | empty the in-memory capture list |
 

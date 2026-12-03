@@ -159,8 +159,14 @@ Vendor captures (`data/vendor_samples/`):
 | USB_PD | USB PD | 0.98 |
 | modbus | UART 9600 8N1, RX + TX pair | 0.92 |
 
-Live (DL16 Plus, 20 MS/s × 500 ms, 16 channels): the D1 mini's `hello world` on CH02 →
-UART 115200 8N1 (0.93) in 5 ms. Speed: 16 busy channels of a default capture ≈ 0.15–0.2 s,
+Live (DL16 Plus, 20 MS/s × 500 ms, 16 channels): the D1 mini's `hello world` →
+UART 115200 8N1 (0.93) in 5 ms. With the D1 mini's protocol firmware
+([firmware/esp_protocols](../firmware/esp_protocols/README.md), 22 protocols on 10 pins in five
+scenes) every protocol is found live: I²C, SPI, quad SPI, 1-Wire, WS2812, UART (9600 8E1, 57600
+inverted, an RX/TX pair), CAN 125 k / 500 k, LIN, DMX512, MIDI, IR NEC / RC5 / SIRC, DHT11,
+USB PD, SWD, JTAG, MDIO, I²S, TDM, PS/2 and Wiegand (`tests/test_esp_protocols.py` checks the
+same scene files on the PC). The one recurring ambiguity there: UART 8E1 is sometimes reported
+as 9N1 (indistinguishable when the 9th bit is always the parity). Speed: 16 busy channels of a default capture ≈ 0.15–0.2 s,
 worst case seen ≈ 0.5 s.
 
 ## Limits

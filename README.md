@@ -26,9 +26,11 @@ logic analyzer, plus a browser-based analyzer app built on it.
   at 20 MS/s for as long as you like (works on the DL16 Plus with FPGA firmware 222).
 * **Continuous capture** — back-to-back captures (at the default 20 MS/s × 500 ms: every
   ~0.65 s, ~72–77 % time coverage).
-* **Decoders** — UART, SPI, I²C, CAN, 1-Wire, WS2812 (NeoPixel) built in, plus every installed
-  **sigrok decoder** (100+ incl. SWD, USB PD, Modbus, DHT11, 24xx EEPROM; needs libsigrokdecode,
-  e.g. from PulseView) and ATK-Logic's extra ones (MIPI DSI, SDIO, …) if it is installed.
+* **Decoders** — UART, SPI, I²C, CAN, 1-Wire, WS2812 (NeoPixel) built in, plus a **protocol
+  library of 200+ decoders**: every protocol of ATK-Logic's base and upper-layer lists (SWD, USB PD,
+  MIPI DSI, Modbus, DS18B20, 24xx EEPROM, nRF24L01, …) when ATK-Logic or libsigrokdecode is
+  installed, searchable, with upper layers stacked on their base automatically — and your own
+  decoders from `decoders/` ([custom-decoders.md](docs/custom-decoders.md)).
 * **Protocol auto-detection** — point it at a pin (or a few) and get the protocol with its
   settings: UART baud/format/polarity, CAN bit rate, 1-Wire, WS2812, IR, DHT11, USB PD, PWM, and
   buses with the role of each line (I²C, SPI mode, SWD, JTAG, I²S, …), verified by decoding and
@@ -100,6 +102,7 @@ power cycle.
 | [docs/web-app.md](docs/web-app.md) | Web app guide and API |
 | [docs/mcp-server.md](docs/mcp-server.md) | MCP server for AI assistants |
 | [docs/autodetect.md](docs/autodetect.md) | Protocol auto-detection: protocols, how each is recognised, results, limits |
+| [docs/custom-decoders.md](docs/custom-decoders.md) | Writing your own protocol decoder for the protocol library |
 | [docs/hardware.md](docs/hardware.md) | The analyzer and the D1 mini test rig |
 | [Presentation (PDF)](docs/presentation/alientek-dl16-presentation.pdf) | 23 slides: the project, how we took control of the device, and the MCP server |
 

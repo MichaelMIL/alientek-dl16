@@ -78,6 +78,21 @@ From USB descriptors and the vendor app's log:
 A known signal was needed to work out the sample format. A Wemos D1 mini sends
 `hello world\r\n` on its UART TX pin every 500 ms.
 
+Since 2026-12-03 the D1 mini runs **[firmware/esp_protocols](../firmware/esp_protocols/)**: the
+same `hello world` on TX plus 22 protocols on its nine free pins D0-D8 (I²C, SPI, quad SPI,
+1-Wire, WS2812, UART variants, CAN, LIN, DMX512, MIDI, IR NEC/RC5/SIRC, DHT11, USB PD, SWD, JTAG,
+MDIO, I²S, TDM, PS/2, Wiegand) in five scenes of 3 s — a test bench for the
+[protocol auto-detection](autodetect.md); all of them are detected live. Its wiring:
+
+| D1 mini | D4 | D3 | D2 | D1 | TX | D8 | D7 | D6 | D0 | D5 | G |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| analyzer | CH01 | CH02 | CH03 | CH04 | CH06 | CH07 | CH08 | CH10 | CH14 | CH15 | G |
+
+Build and upload with `python3 firmware/esp_protocols/build.py --upload /dev/ttyUSB0` (details in
+its [README](../firmware/esp_protocols/README.md)). The rest of this section describes the
+original single-signal setup (`firmware/esp_hello`), which the early captures and the reference
+recording were made with.
+
 ![Wiring](images/wiring.svg)
 
 | Item | Detail |
@@ -87,7 +102,7 @@ A known signal was needed to work out the sample format. A Wemos D1 mini sends
 | Script | [`firmware/esp_hello/main.py`](../firmware/esp_hello/main.py) |
 | Signal | UART0 TX (GPIO1) · 115 200 baud 8N1 · `hello world\r\n` every 500 ms · on-board LED blinks per message |
 
-### Wiring
+### Wiring (original setup)
 
 | D1 mini | DL16 header | Software name |
 |---------|-------------|---------------|

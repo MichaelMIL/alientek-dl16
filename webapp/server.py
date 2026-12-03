@@ -135,12 +135,13 @@ class Store:
                 self.detect_cache.popitem(last=False)
         return r
 
-    def forget(self, cid: int):
-        """Drop cached decoder / detection results of one capture (its signals changed)."""
+    def forget(self, cid: int | None):
+        """Drop cached decoder / detection results of one capture (its signals changed), or of
+        all captures with cid None (the decoders changed)."""
         with self.lock:
             for name in ("decode_cache", "detect_cache"):
                 c = getattr(self, name)
-                setattr(self, name, type(c)((k, v) for k, v in c.items() if k[0] != cid))
+                setattr(self, name, type(c)((k, v) for k, v in c.items() if cid is not None and k[0] != cid))
 
 
 def jsonable(v):
@@ -651,6 +652,7 @@ class Server:
         r.add_post("/api/import", self.h_import)
         r.add_post(r"/api/captures/{id:\d+}/copy_channel", self.h_copy_channel)
         r.add_get("/api/sigrok/decoders", self.h_sigrok)
+        r.add_post("/api/sigrok/reload", self.h_sigrok)
         r.add_get("/api/recordings", self.h_recordings)
         r.add_post("/api/recordings/load", self.h_rec_load)
 
@@ -886,11 +888,17 @@ class Server:
         return web.json_response({"ok": True, "edges": dst.raw[tc].nedges})
 
     async def h_sigrok(self, req):
-        """Installed sigrok decoders (id, name, channels, options) for the decoder editor."""
+        """Installed protocol decoders (id, name, kind base/upper, chain, channels, options,
+        origin) for the decoder editor; POST /api/sigrok/reload rereads the folders."""
         from atk import sigrok
+        reload = req.method == "POST"
         if not sigrok.available():
-            return web.json_response({"available": False, "decoders": []})
-        return web.json_response({"available": True, "decoders": await self.run_blocking(sigrok.list_decoders)})
+            return web.json_response({"available": False, "decoders": [], "custom_dir": sigrok.CUSTOM_DIR})
+        dec = await self.run_blocking(sigrok.reload if reload else sigrok.list_decoders)
+        if reload:
+            self.store.forget(None)
+        return web.json_response({"available": True, "decoders": dec, "custom_dir": sigrok.CUSTOM_DIR,
+                                  "folders": [{"path": d, "origin": sigrok._origin(d)} for d in sigrok._dirs()]})
 
     async def h_import(self, req):
         """Open an ATK-Logic session file (.atkdl, request body) as a new capture."""

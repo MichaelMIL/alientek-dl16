@@ -406,29 +406,41 @@ Format: [protocol.md §9](protocol.md#9-atkdl-session-files).
 
 ## sigrok decoders (`atk.sigrok`)
 
-Runs the protocol decoders of an installed libsigrokdecode (e.g. from PulseView:
-`/usr/share/libsigrokdecode/decoders`, or `$SIGROKDECODE_DIR`) on our captures, plus the extra
-decoders in ATK-Logic's folder (`/opt/apps/atk-logic/decoders`: MIPI DSI, SDIO, QSPI, …) when it is
-installed; the standard ones win where both exist. libsigrokdecode
+The protocol library: runs libsigrokdecode protocol decoders on our captures. Folders searched,
+first match wins: `$SIGROKDECODE_DIR`, your own (`decoders/` in the repo or `$ATK_DECODERS`, see
+[custom-decoders.md](custom-decoders.md)), an installed libsigrokdecode (e.g. from PulseView:
+`/usr/share/libsigrokdecode/decoders`) and ATK-Logic's folder (`/opt/apps/atk-logic/decoders`:
+MIPI DSI, SDIO, QSPI, … — with it, every protocol of ATK-Logic's base and upper-layer lists is
+there, 211 decoders in all). Where a stack needs an output only ATK-Logic's copy of a decoder
+has (`ps2` → `ps2_keyboard`, `can`, `dmx512`), that copy is used. libsigrokdecode
 embeds its own Python, so `atk.sigrok` is a small pure-Python stand-in for its `sigrokdecode`
 module (API 3: `wait()` conditions, `put()`, `register()`, `samplenum`, `matched`) fed from the
 edge lists. The decoders themselves are not shipped here.
 
 ```python
 from atk import sigrok
-sigrok.list_decoders()                                              # 112 installed here
+sigrok.list_decoders()       # 211 here: id, name, kind base/upper, chain, origin, channels, options
 sigrok.decode(sigs, rate, "am230x", {"sda": 0}, {"device": "dht11"})
 sigrok.decode(sigs, rate, ["uart", "modbus"], {"rx": 1, "tx": 0}, {"baudrate": 9600})
+sigrok.decode(sigs, rate, ["eeprom24xx"], {"scl": 7, "sda": 6})    # lower layers added: i2c
+sigrok.chain_for("ds18b20")   # ['onewire_link', 'onewire_network', 'ds18b20']
+sigrok.reload()               # after adding or editing a decoder in decoders/
 analysis.run_decoders(sigs, rate, [{"type": "sigrok", "name": "EEPROM", "ids": ["i2c", "eeprom24xx"],
                                     "ch": {"scl": 7, "sda": 6}, "options": {}}])
 ```
+
+A decoder that raises keeps the annotations it made so far plus an error annotation
+(`decoder stopped: …`), as libsigrokdecode does; decoders' `print()` output is dropped.
+`ir_irmp` needs the native `libirmp.so` (its `needs` field says so when it is missing).
 
 Speed: about 650 k edges/s, so `start`/`end` (samples) limit long, busy captures. In
 `run_decoders`, more than 3 M edges are refused unless a window is given. Decoders that step
 sample by sample (`wait()` without conditions, e.g. WS281x) are slower still. Bit-level rows are
 hidden unless `bits=True`. Verified on the vendor captures: UART and CAN match our decoders;
 Modbus (38 CRCs correct), 24xx EEPROM, SPI flash, DHT11, USB PD and SWD decode
-(`tests/test_sigrok.py`).
+(`tests/test_sigrok.py`); the library itself in `tests/test_protocol_library.py`. All 211
+decoders load; on random signals 205 run without error (the rest stop on their own bugs with
+nonsense input).
 
 ## Protocol auto-detection (`atk.autodetect`)
 

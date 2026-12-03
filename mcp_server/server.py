@@ -1322,32 +1322,57 @@ async def copy_channel(from_capture_id: int, from_channel: int, to_channel: int,
 
 
 @mcp.tool()
-async def list_sigrok_decoders(search: str | None = None) -> str:
-    """Installed sigrok protocol decoders usable with sigrok_decode(): id, name, channels
-    (required / optional) and options with defaults. search filters by id, name or description."""
-    r = await get("/api/sigrok/decoders")
+async def list_sigrok_decoders(search: str | None = None, kind: Literal["all", "base", "upper", "custom"] = "all",
+                               reload: bool = False) -> str:
+    """The protocol library usable with sigrok_decode(): 200+ decoders — every protocol of
+    ATK-Logic's "Base Protocol" and "Upper Layer Protocol" lists, the libsigrokdecode set, and
+    custom decoders from the repo's decoders/ folder (docs/custom-decoders.md).
+    Base protocols read channels; upper-layer ones stack on others (shown "on i2c" etc. — give
+    sigrok_decode just their id, the lower layers are added). search filters by id, name,
+    description or tag; kind = all | base | upper | custom; reload=True rereads the folders
+    (after adding or editing a custom decoder)."""
+    r = await (post("/api/sigrok/reload") if reload else get("/api/sigrok/decoders"))
     if not r["available"]:
-        return "No sigrok decoders installed (install libsigrokdecode, e.g. with PulseView)."
+        return ("No protocol decoders found — install libsigrokdecode (e.g. with PulseView) or ATK-Logic, "
+                f"or add your own to {r.get('custom_dir', 'decoders/')}.")
     q = (search or "").lower()
-    lines = []
+    groups = {"base": [], "upper": [], "custom": []}
     for d in r["decoders"]:
-        if q and q not in f"{d['id']} {d['name']} {d['longname']}".lower():
+        if q and q not in f"{d['id']} {d['name']} {d['longname']} {d.get('desc', '')} {' '.join(d.get('tags', []))}".lower():
             continue
-        src = "logic" if "logic" in d["inputs"] else "on " + "/".join(d["inputs"])
+        g = "custom" if d.get("origin") == "custom" else d.get("kind", "base")
+        if kind != "all" and g != kind and not (kind in ("base", "upper") and d.get("kind") == kind):
+            continue
+        chain = d.get("chain") or []
+        on = f" [on {' → '.join(chain[:-1])}]" if d.get("kind") == "upper" and len(chain) > 1 else \
+            (" [no producer of " + "/".join(d["inputs"]) + "]" if d.get("kind") == "upper" else "")
+        chans = d["channels"] if d.get("kind") == "base" else []
         opts = ", ".join(f"{k}={v}" for k, v in d["options"].items())
-        lines.append(f"{d['id']} — {d['longname'] or d['name']} [{src}]; channels: {', '.join(d['channels']) or '—'}"
-                     + (f" (optional: {', '.join(d['optional_channels'])})" if d["optional_channels"] else "")
-                     + (f"; options: {opts}" if opts else ""))
-    return "\n".join(lines) if lines else f"no decoder matches {search!r}"
+        groups[g].append(f"{d['id']} — {d['longname'] or d['name']}{on}"
+                         + (f"; channels: {', '.join(chans)}" if chans else "")
+                         + (f" (optional: {', '.join(d['optional_channels'])})" if d.get("kind") == "base" and d["optional_channels"] else "")
+                         + (f"; options: {opts}" if opts else "")
+                         + (f"; NEEDS {d['needs']}" if d.get("needs") else ""))
+    out = []
+    for g, title in (("base", "Base protocols"), ("upper", "Upper-layer protocols"), ("custom", "Custom decoders")):
+        if groups[g]:
+            out.append(f"{title} ({len(groups[g])}):")
+            out += ["  " + x for x in groups[g]]
+    if not out:
+        return f"no decoder matches {search!r}"
+    out.append(f"(custom decoder folder: {r.get('custom_dir')})")
+    return "\n".join(out)
 
 
 @mcp.tool()
 async def sigrok_decode(decoders: list[str], channels: dict[str, int], options: dict[str, str] | None = None,
                         capture_id: int | None = None, start_ms: float = 0, end_ms: float | None = None,
                         show_bits: bool = False, limit: int = 80) -> str:
-    """Decode with installed sigrok decoders (see list_sigrok_decoders). decoders: one id or a
-    stack, e.g. ["i2c", "eeprom24xx"] or ["uart", "modbus"]; channels: decoder channel id →
-    channel 1-16, e.g. {"scl": 8, "sda": 7}; options: decoder options, e.g. {"baudrate": "9600"}.
+    """Decode with the protocol library (see list_sigrok_decoders). decoders: one id or a stack;
+    an upper-layer id alone gets its lower layers added, e.g. ["eeprom24xx"] = ["i2c",
+    "eeprom24xx"], ["modbus"] = ["uart", "modbus"], ["ds18b20"] = ["onewire_link",
+    "onewire_network", "ds18b20"]. channels: the base decoder's channel id → channel 1-16, e.g.
+    {"scl": 8, "sda": 7}; options: options of any layer, e.g. {"baudrate": "9600"}.
     start_ms/end_ms limit the range — the decoders run at about 650 k edges/s."""
     if not decoders:
         raise ToolError("give at least one decoder id")

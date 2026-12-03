@@ -680,8 +680,10 @@ def _nec(W: _W, ch: int) -> dict | None:
         if 1.8 <= sp <= 2.8:
             reps += 1
             continue
-        if not 3.6 <= sp <= 5.4 or k + 66 > len(w):
+        if not 3.6 <= sp <= 5.4:
             bad += 1
+            continue
+        if k + 66 > len(w):                           # cut off by the end of the window
             continue
         mk, sc = w[k + 2:k + 66:2], w[k + 3:k + 67:2]
         if len(sc) < 32 or not ((mk >= 0.35) & (mk <= 0.85)).all() or not ((sc >= 0.35) & (sc <= 1.95)).all():

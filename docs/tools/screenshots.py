@@ -68,6 +68,14 @@ SHOTS = [
                                           "await __sleep(2000); document.querySelector('#chActive').click(); await __sleep(300);"
                                           "openDecoder(UI.decoders.find((d) => d.type === 'auto')); await __sleep(2500);", 1.0,
      "data/vendor_samples/uart_tx_115200.atkdl"),
+    ("webapp_library.png", "", "document.querySelector('#decAdd').click(); await __sleep(150);"
+                               "const t=document.querySelector('#decType'); t.value='sigrok'; t.dispatchEvent(new Event('change'));"
+                               "await __sleep(1500); const s=document.querySelector('.libsearch'); s.value='eeprom';"
+                               "s.dispatchEvent(new Event('input')); await __sleep(200); const l=document.querySelector('.liblist');"
+                               "l.value='eeprom24xx'; l.dispatchEvent(new Event('change')); await __sleep(600);"
+                               "document.querySelector(\"[data-path='ch.scl']\").value='7';"
+                               "document.querySelector(\"[data-path='ch.sda']\").value='6';", 0.8,
+     "data/vendor_samples/eeprom_24c02_i2c.atkdl"),
     ("webapp_search.png", "act", "const s=document.querySelector('#search'); s.value='world';"
                                  "s.dispatchEvent(new Event('input'));", 1.0),
     ("webapp_trigger.png", "act", "await fetch('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'},"
