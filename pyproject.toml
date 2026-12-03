@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "atk-dl16"
+version = "0.2.0"
+description = "Open driver, web viewer and MCP server for the ALIENTEK ATK DL16 Plus USB logic analyzer"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "libusb1>=3.1",
+    "numpy>=1.26",
+    "aiohttp>=3.9",
+    "mcp>=2.0",
+]
+
+[project.optional-dependencies]
+esp = ["pyserial", "esptool", "mpremote"]     # D1 mini test-signal tooling
+legacy = ["pyusb"]                            # the early scripts in legacy/
+
+[project.scripts]
+atk-web = "webapp.server:main"                # web viewer (= python3 -m webapp)
+atk-mcp = "mcp_server.server:main"            # MCP server on stdio (= python3 -m mcp_server)
+atk-record = "atk.record:main"                # command-line recorder (= python3 -m atk.record)
+
+[project.urls]
+Homepage = "https://github.com/MichaelMIL/alientek-dl16"
+
+[tool.setuptools]
+packages = ["atk", "webapp", "mcp_server"]
+
+[tool.setuptools.package-data]
+webapp = ["static/*"]

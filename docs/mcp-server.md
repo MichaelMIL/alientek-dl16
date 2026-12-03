@@ -96,7 +96,7 @@ start of the capture**. `capture_id` defaults to the newest capture.
 | `set_trigger(conditions, position_percent=10, wait_s=10)` / `clear_trigger()` | hardware trigger, e.g. `{"2": "F"}` = CH02 falling (R, F, C, 1, 0; all must hold) |
 | `pwm_start(output, freq_hz, duty_percent)` / `pwm_stop(output)` | drive PWM0 / PWM1 (1 Hz – 20 MHz) |
 | `capture(channels=None)` | one capture of all 16 channels + an activity summary |
-| `start_continuous(keep, trigger_channels, stop_after, stop_on_activity, interval_s, gapless)` | back-to-back captures (or one every `interval_s` seconds) with optional software trigger |
+| `start_continuous(keep, trigger_channels, stop_after, stop_on_activity, interval_s, gapless, match_protocol, match_channels, match_options, match)` | back-to-back captures (or one every `interval_s` seconds) with optional software trigger: `keep="activity"`, or `keep="decoded"` — only captures whose decoded data contains `match` (text, or bytes in a row `0x50 10`) for any protocol: ours (`uart`, `spi`, `i2c`, `can`, `onewire`, `ws2812`) or a protocol-library id, e.g. `match_protocol="i2c", match_channels={"scl": 4, "sda": 3}, match="0x50 10"` |
 | `stop_continuous()` | stop a continuous run |
 | `wait_for_activity(channels=None, timeout_s=30, mode="auto", pre_trigger_percent=10)` | catch an event you are about to cause: for one channel the analyzer's **hardware trigger** (any edge, exact position); for several channels continuous captures until one has edges |
 | `wait_for_uart(channel, text or hex_bytes, baud=115200, timeout_s=30)` | software serial trigger: capture until the UART contains the bytes, report where; hardware start-bit trigger with 10 % pre-trigger. Can miss data between captures |
@@ -127,6 +127,9 @@ start of the capture**. `capture_id` defaults to the newest capture.
 | `copy_channel(from_capture_id, from_channel, to_channel, to_capture_id, align)` | copy a channel from another capture (same rate), e.g. from an opened `.atkdl` file; `align="trigger"` lines up the trigger points |
 | `list_sigrok_decoders(search, kind, reload)` | the protocol library (211 decoders: ATK-Logic's base and upper-layer protocols, libsigrokdecode, custom ones from `decoders/`), grouped base / upper layer / custom, with channels, options and the lower layers of each upper-layer protocol; `reload=True` rereads the folders |
 | `sigrok_decode(decoders, channels, options, capture_id, start_ms, end_ms, show_bits, limit)` | run a decoder or stack — an upper-layer id alone gets its lower layers (`["eeprom24xx"]` = `["i2c", "eeprom24xx"]`), e.g. `["uart", "modbus"]` with `{"rx": 2}` and `{"baudrate": "9600"}` |
+| `read_decoder_source(decoder_id)` | the Python source of any decoder in the library — to learn the format from a similar protocol, or to edit a custom one |
+| `create_custom_decoder(decoder_id, pd_py, description, overwrite, test_channels, test_options, capture_id, start_ms, end_ms)` | **write a new protocol decoder** (libsigrokdecode format) into `decoders/`, load it and test it on a capture; syntax or load errors come back with the line number to fix. The docstring holds a template; guide: resource `atk://docs/custom-decoders` |
+| `delete_custom_decoder(decoder_id)` | remove a custom decoder (installed ones are never touched) |
 | `import_atkdl(path)` | open an ATK-Logic session file and decode it with its stored decoders (vendor examples: `data/vendor_samples/`) |
 | `clear_captures()` | empty the in-memory capture list |
 
@@ -136,6 +139,7 @@ start of the capture**. `capture_id` defaults to the newest capture.
 |-----|---------|
 | `atk://docs/protocol` | the protocol reference ([protocol.md](protocol.md)) |
 | `atk://docs/hardware` | specs, pinout, test setup ([hardware.md](hardware.md)) |
+| `atk://docs/custom-decoders` | how to write a protocol decoder ([custom-decoders.md](custom-decoders.md)) |
 
 ---
 

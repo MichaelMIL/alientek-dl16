@@ -424,6 +424,22 @@ def decoder_config(protocol, rx, tx, baud, data_bits, parity, stop_bits, invert,
     raise ToolError(f"unknown protocol {protocol}")
 
 
+OWN = {"uart": ("rx", "tx"), "spi": ("clk", "mosi", "miso", "cs"), "i2c": ("scl", "sda"), "can": ("rx",),
+       "onewire": ("data",), "ws2812": ("data",)}
+
+
+def match_decoder(protocol: str, channels: dict[str, int], options: dict) -> dict:
+    """A run_decoders config from a protocol name, its channel roles (1-16) and options: our own
+    decoder where there is one, else the protocol library (lower layers are added there)."""
+    ch = {k: ch_ok(v) for k, v in channels.items()}
+    if protocol in OWN:
+        bad = [k for k in ch if k not in OWN[protocol]]
+        if bad:
+            raise ToolError(f"{protocol} channels are {', '.join(OWN[protocol])} (not {', '.join(bad)})")
+        return {"type": protocol, "name": protocol.upper(), "ch": ch, **options}
+    return {"type": "sigrok", "name": protocol, "ids": [protocol], "ch": ch, "options": options}
+
+
 def uart_text(ann: list[dict]) -> dict[str, str]:
     rows: dict[str, str] = {}
     for a in ann:
@@ -613,9 +629,11 @@ async def pwm_stop(output: int | None = None) -> str:
 
 
 @mcp.tool()
-async def start_continuous(keep: Literal["all", "activity"] = "all", trigger_channels: list[int] | None = None,
+async def start_continuous(keep: Literal["all", "activity", "decoded"] = "all", trigger_channels: list[int] | None = None,
                            stop_after: int = 0, stop_on_activity: bool = False, interval_s: float = 0,
-                           gapless: bool = False) -> str:
+                           gapless: bool = False, match_protocol: str | None = None,
+                           match_channels: dict[str, int] | None = None, match_options: dict | None = None,
+                           match: str | None = None) -> str:
     """Start continuous captures: back-to-back (≈1.5 per second) or, with interval_s > 0, one
     capture every interval_s seconds (counted from the start of the previous capture; a capture
     that takes longer is followed immediately) — e.g. interval_s=60 to log a slow signal once a
@@ -623,15 +641,28 @@ async def start_continuous(keep: Literal["all", "activity"] = "all", trigger_cha
     empty). stop_after>0 stops automatically; stop_on_activity stops at the first capture with
     activity. gapless=True: roll mode — one continuous stream cut into 0.5 s captures with no
     sample lost (rate × channels ≤ 320 MHz; trigger, interval and RLE are not used). Captures
-    appear in the web UI."""
+    appear in the web UI.
+    keep="decoded" is a software trigger on any protocol: only captures whose decoded data
+    contains `match` are kept (with stop_on_activity: stop at the first). match_protocol is ours
+    (uart, spi, i2c, can, onewire, ws2812) or any protocol library id (eeprom24xx, modbus, …);
+    match_channels its channel roles → 1-16, e.g. {"scl": 8, "sda": 7}; match_options its
+    settings, e.g. {"baud": 9600} or {"bitrate": 125000}. match: text ("hello", case-insensitive)
+    or bytes in a row starting with 0x ("0x50 10": I²C address 0x50 then 0x10)."""
     if not 0 <= interval_s <= 86400:
         raise ToolError("interval_s must be 0 … 86400")
+    extra = {}
+    if keep == "decoded":
+        if not (match_protocol and match_channels and match):
+            raise ToolError('keep="decoded" needs match_protocol, match_channels and match')
+        extra["keep_decoded"] = {"decoder": match_decoder(match_protocol, match_channels, match_options or {}),
+                                 "match": match}
     await ensure_ready()
     await apply_settings({"keep": keep, "keep_channels": chans_or_all(trigger_channels) if trigger_channels else [],
                                  "stop_after": stop_after, "stop_on_activity": stop_on_activity,
-                                 "interval_s": interval_s, "gapless": gapless})
+                                 "interval_s": interval_s, "gapless": gapless, **extra})
     await post("/api/start")
-    return (f"Continuous capture started (keep={keep}, stop_after={stop_after or 'never'}, "
+    return (f"Continuous capture started (keep={keep}" + (f" '{match}' in {match_protocol}" if keep == "decoded" else "")
+            + f", stop_after={stop_after or 'never'}, "
             f"stop_on_activity={stop_on_activity}, "
             + ("gap-free roll mode)." if gapless else f"one capture every {interval_s:g} s)." if interval_s
                else "back-to-back)."))
@@ -1403,6 +1434,130 @@ async def sigrok_decode(decoders: list[str], channels: dict[str, int], options: 
     return "\n".join(out)
 
 
+CUSTOM_DIR = os.environ.get("ATK_DECODERS") or os.path.join(ROOT, "decoders")
+
+
+@mcp.tool()
+async def read_decoder_source(decoder_id: str) -> str:
+    """The Python source (pd.py, __init__.py, helper files) of any decoder in the protocol
+    library — to learn the format from a similar protocol before writing one with
+    create_custom_decoder (e.g. "uart", "i2c", "spi", "onewire_link"), or to edit a custom one.
+    Stacked decoders show in their docstring / decode() what their lower layer sends."""
+    r = await request("GET", "/api/sigrok/source", params={"id": decoder_id})
+    out = [f"# {decoder_id} — {r['origin']} decoder in {r['path']}"]
+    for name, text in r["files"].items():
+        out += [f"\n# ===== {name} =====", text]
+    return "\n".join(out)
+
+
+@mcp.tool()
+async def create_custom_decoder(decoder_id: str, pd_py: str, description: str = "", overwrite: bool = False,
+                                test_channels: dict[str, int] | None = None, test_options: dict | None = None,
+                                capture_id: int | None = None, start_ms: float = 0,
+                                end_ms: float | None = None) -> str:
+    """Write a custom protocol decoder (libsigrokdecode format, API 3) into the repo's decoders/
+    folder, load it into the protocol library and optionally test it on a capture. It is then
+    available everywhere: web UI (Protocol library → Custom), sigrok_decode(), the decoded-match
+    keep filter.
+
+    decoder_id: lowercase id ([a-z][a-z0-9_]*), also the folder name; must equal `id = '…'` in pd_py.
+    pd_py: the whole pd.py. Minimal shape (full guide: resource atk://docs/custom-decoders;
+    examples: read_decoder_source("pulse_width") / ("text_lines") / ("uart")):
+
+        import sigrokdecode as srd
+        class Decoder(srd.Decoder):
+            api_version = 3
+            id = 'my_proto'; name = 'My proto'; longname = 'My protocol'; desc = 'One line.'
+            license = 'mit'; inputs = ['logic']; outputs = []; tags = ['Embedded/industrial']
+            channels = ({'id': 'data', 'name': 'DATA', 'desc': 'Data line'},)
+            options = ({'id': 'bitrate', 'desc': 'Bit rate', 'default': 9600},)
+            annotations = (('bit', 'Bit'), ('byte', 'Byte'), ('warning', 'Warning'))
+            annotation_rows = (('bits', 'Bits', (0,)), ('bytes', 'Bytes', (1, 2)))
+            def __init__(self): self.samplerate = None
+            def metadata(self, key, value):
+                if key == srd.SRD_CONF_SAMPLERATE: self.samplerate = value
+            def start(self): self.out_ann = self.register(srd.OUTPUT_ANN)
+            def decode(self):
+                while True:
+                    (data,) = self.wait({0: 'f'})      # 'r' 'f' 'e' edges, 'h' 'l' levels, {'skip': n}
+                    ss = self.samplenum                 # sample index of the match
+                    ...
+                    self.put(ss, es, self.out_ann, [1, ['Byte 0x%02X' % v, '%02X' % v]])
+
+    Upper-layer decoders: inputs = ['uart'] (or 'i2c', 'spi', …) and decode(self, ss, es, data)
+    receives the lower decoder's OUTPUT_PYTHON items (see that decoder's source). An exception
+    keeps the annotations made so far and adds "decoder stopped: …"; print() output is dropped.
+
+    test_channels: the decoder's channel ids → channel 1-16 (for an upper-layer decoder: the base
+    decoder's channels, e.g. {"rx": 2}); test_options: its options; capture_id / start_ms / end_ms:
+    which capture and range (default: the newest, all). overwrite=True replaces an existing custom
+    decoder of that id (never one of the installed ones). The web app must run on this machine
+    (it reads the same decoders/ folder)."""
+    import re as _re
+    if not _re.fullmatch(r"[a-z][a-z0-9_]{0,40}", decoder_id):
+        raise ToolError("decoder_id: lowercase letters, digits and _ (start with a letter)")
+    m = _re.search(r"^\s*id\s*=\s*['\"]([^'\"]+)['\"]", pd_py, _re.M)
+    if not m or m.group(1) != decoder_id:
+        found = repr(m.group(1)) if m else "none"
+        raise ToolError(f"pd_py must define id = '{decoder_id}' in class Decoder (found {found})")
+    if not _re.search(r"^class\s+Decoder\s*\(", pd_py, _re.M):
+        raise ToolError("pd_py must define class Decoder(srd.Decoder)")
+    try:
+        compile(pd_py, f"{decoder_id}/pd.py", "exec")
+    except SyntaxError as e:
+        raise ToolError(f"syntax error in pd.py line {e.lineno}: {e.msg}")
+    folder = os.path.join(CUSTOM_DIR, decoder_id)
+    lib = await get("/api/sigrok/decoders")
+    other = next((d for d in lib.get("decoders", []) if d["id"] == decoder_id and d.get("origin") != "custom"), None)
+    if other:
+        raise ToolError(f"{decoder_id!r} is an installed {other['origin']} decoder — choose another id")
+    if os.path.exists(folder) and not overwrite:
+        raise ToolError(f"custom decoder {decoder_id!r} exists — overwrite=True to replace it "
+                        f"(read_decoder_source shows the current code)")
+    os.makedirs(folder, exist_ok=True)
+    doc = (description or f"Custom decoder {decoder_id}.").replace('"""', "'")
+    with open(os.path.join(folder, "__init__.py"), "w") as f:
+        f.write("##\n## Custom decoder (created with the ATK MCP tool create_custom_decoder)\n##\n\n"
+                f'"""\n{doc}\n"""\n\nfrom .pd import Decoder\n')
+    with open(os.path.join(folder, "pd.py"), "w") as f:
+        f.write(pd_py if pd_py.endswith("\n") else pd_py + "\n")
+    r = await post("/api/sigrok/reload")
+    if decoder_id in (r.get("broken") or {}):
+        return (f"Wrote {folder}, but it does not load: {r['broken'][decoder_id]}\n"
+                "Fix pd_py and call again with overwrite=True.")
+    info = next((d for d in r.get("decoders", []) if d["id"] == decoder_id), None)
+    if info is None:
+        return f"Wrote {folder}, but the protocol library does not list {decoder_id!r} (is the web app on this machine?)."
+    base = info
+    if info["kind"] == "upper" and info.get("chain"):
+        base = next((d for d in r["decoders"] if d["id"] == info["chain"][0]), info)
+    lines = [f"Custom decoder {decoder_id!r} written to {folder} and loaded: {info['kind']} decoder"
+             + (f" on {' → '.join(info['chain'][:-1])}" if info["kind"] == "upper" and info.get("chain") else "")
+             + f"; channels {', '.join(base['channels']) or '—'}"
+             + (f" (optional: {', '.join(base['optional_channels'])})" if base["optional_channels"] else "")
+             + (f"; options {info['options']}" if info["options"] else "")]
+    if test_channels:
+        try:
+            lines.append(await sigrok_decode([decoder_id], test_channels, test_options, capture_id,
+                                             start_ms, end_ms, False, 15))
+        except ToolError as e:
+            lines.append(f"Test decode failed: {e}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+async def delete_custom_decoder(decoder_id: str) -> str:
+    """Delete a custom decoder from the repo's decoders/ folder (installed decoders are never
+    touched) and reload the protocol library."""
+    import shutil
+    folder = os.path.realpath(os.path.join(CUSTOM_DIR, decoder_id))
+    if os.path.dirname(folder) != os.path.realpath(CUSTOM_DIR) or not os.path.isfile(os.path.join(folder, "pd.py")):
+        raise ToolError(f"no custom decoder {decoder_id!r} in {CUSTOM_DIR}")
+    shutil.rmtree(folder)
+    await post("/api/sigrok/reload")
+    return f"Deleted custom decoder {decoder_id!r} ({folder})."
+
+
 @mcp.tool()
 async def clear_captures() -> str:
     """Delete all captures from memory (recordings on disk are kept)."""
@@ -1420,11 +1575,22 @@ def protocol_doc() -> str:
     return open(os.path.join(ROOT, "docs", "protocol.md")).read()
 
 
+@mcp.resource("atk://docs/custom-decoders", name="custom-decoders", mime_type="text/markdown",
+              description="How to write a custom protocol decoder (libsigrokdecode format) for create_custom_decoder")
+def custom_decoders_doc() -> str:
+    return open(os.path.join(ROOT, "docs", "custom-decoders.md")).read()
+
+
 @mcp.resource("atk://docs/hardware", name="hardware", mime_type="text/markdown",
               description="Analyzer specs, pinout and the test-signal setup")
 def hardware_doc() -> str:
     return open(os.path.join(ROOT, "docs", "hardware.md")).read()
 
 
-if __name__ == "__main__":
+def main():
+    """Entry point (atk-mcp / python3 -m mcp_server): the MCP server on stdio."""
     mcp.run("stdio")
+
+
+if __name__ == "__main__":
+    main()

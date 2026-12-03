@@ -247,6 +247,11 @@ A.run_decoders(sigs, 20e6, [
 ])
 ```
 
+`find_decoded(ann, match) → [sample, …]` searches decoded annotations — the software trigger
+behind the web app's *decoded match*: `"0x50 10"` = these bytes one after another in one row
+(values from the text, so I²C `W 50` counts as 0x50), anything else = text inside one annotation
+or across a row of single characters (UART), case-insensitive.
+
 Two more types: `"sigrok"` ([sigrok decoders](#sigrok-decoders-atksigrok)) and `"auto"`
 ([auto-detection](#protocol-auto-detection-atkautodetect)) —
 `{"type": "auto", "name": "Auto", "channels": [2, 5]}` detects the protocol(s) on those
@@ -402,7 +407,8 @@ analysis.run_decoders(f.signals, f.rate, f.our_decoders())          # decoders s
 atkdl.write_atkdl("out.atkdl", signals, rate, enabled=[0, 1], trigger_sample=None)
 ```
 
-Format: [protocol.md §9](protocol.md#9-atkdl-session-files).
+Format: [protocol.md §9](protocol.md#9-atkdl-session-files). Files from `write_atkdl` open in
+ATK-Logic itself (checked 2026-12-03, [screenshot](images/atkdl_in_atk_logic.png)).
 
 ## sigrok decoders (`atk.sigrok`)
 
@@ -431,7 +437,7 @@ analysis.run_decoders(sigs, rate, [{"type": "sigrok", "name": "EEPROM", "ids": [
 
 A decoder that raises keeps the annotations it made so far plus an error annotation
 (`decoder stopped: …`), as libsigrokdecode does; decoders' `print()` output is dropped.
-`ir_irmp` needs the native `libirmp.so` (its `needs` field says so when it is missing).
+`ir_irmp` needs the native IRMP library: `tools/irmp/build_irmp.sh` builds `lib/libirmp.so` from the libsigrokdecode sources (no glib needed), loaded automatically (`$ATK_LIBIRMP` for another path); the `needs` field says so while it is missing.
 
 Speed: about 650 k edges/s, so `start`/`end` (samples) limit long, busy captures. In
 `run_decoders`, more than 3 M edges are refused unless a window is given. Decoders that step
@@ -439,7 +445,7 @@ sample by sample (`wait()` without conditions, e.g. WS281x) are slower still. Bi
 hidden unless `bits=True`. Verified on the vendor captures: UART and CAN match our decoders;
 Modbus (38 CRCs correct), 24xx EEPROM, SPI flash, DHT11, USB PD and SWD decode
 (`tests/test_sigrok.py`); the library itself in `tests/test_protocol_library.py`. All 211
-decoders load; on random signals 205 run without error (the rest stop on their own bugs with
+decoders load and run (ir_irmp with the built IRMP library); on random signals 206 run without error (the rest stop on their own bugs with
 nonsense input).
 
 ## Protocol auto-detection (`atk.autodetect`)

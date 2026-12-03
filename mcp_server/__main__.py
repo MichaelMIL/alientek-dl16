@@ -1,3 +1,4 @@
-from mcp_server.server import mcp
+from mcp_server.server import main
 
-mcp.run("stdio")
+if __name__ == "__main__":
+    main()

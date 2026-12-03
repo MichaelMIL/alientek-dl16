@@ -76,6 +76,7 @@ const UI = {
   grid: load("grid", true),
   sbw: load("sbw", 280),
   bph: load("bph", 220),
+  runDetect: load("runDetect", false),      // auto-detect on the first capture of a continuous run
   decoders: load("decoders", [{ id: "d1", type: "uart", name: "UART", enabled: true, ch: { rx: 1, tx: "" },
     baud: 115200, data_bits: 8, parity: "none", stop_bits: 1, invert: false, fmt: "ascii" }]),
 };
@@ -172,6 +173,10 @@ function setStatus(st) {
     error: "error", offline: "server offline" }[s.state] || s.state;
   $("#devText").textContent = label + (s.state === "ready" || s.state === "capturing" ? id : "");
   pill.title = [s.device, s.message].filter(Boolean).join("\n");
+  // the analyzer's own LED: red = not connected, green = connected, blue = capturing
+  const led = s.state === "offline" ? "" : s.led || ({ ready: "green", capturing: "blue" }[s.state] || "red");
+  $("#devLed").dataset.c = led;
+  $("#devLed").title = led ? `Analyzer LED: ${led} — ${{ green: "connected", blue: "capturing", red: "not connected" }[led]}` : "Analyzer LED: unknown (server offline)";
   const busy = s.state === "connecting" || s.state === "offline";
   $("#btnCapture").disabled = busy || s.continuous;
   S.single = s.state === "capturing" && !s.continuous;      // a long single capture can be cancelled
@@ -240,7 +245,25 @@ $("#btnCapture").onclick = () => doCapture();
 $("#btnRun").onclick = () => toggleRun();
 $("#btnRecord").onclick = () => post("/api/record", { on: !S.status.recording, names: UI.names }).catch((e) => toast(e.message, "error"));
 function doCapture() { if (!$("#btnCapture").disabled) post(S.single ? "/api/cancel" : "/api/capture").catch((e) => toast(e.message, "error")); }
-function toggleRun() { if (!$("#btnRun").disabled) post(S.status.continuous ? "/api/stop" : "/api/start").catch((e) => toast(e.message, "error")); }
+function toggleRun() {
+  if ($("#btnRun").disabled) return;
+  const starting = !S.status.continuous;
+  S.runDetectPending = starting && UI.runDetect;
+  post(starting ? "/api/start" : "/api/stop").catch((e) => { S.runDetectPending = false; toast(e.message, "error"); });
+}
+// "Detect the protocols on the first capture of a run": runs atk.autodetect on that capture's
+// active channels and adds the decoders it finds (like Detect protocols → Add all best)
+async function detectFirstOfRun(cap) {
+  const chans = (cap.edges || []).map((n, c) => n > 0 ? c : -1).filter((c) => c >= 0);
+  if (!chans.length) { toast("protocol detection: no activity in the first capture", "warn"); return; }
+  try {
+    const r = await post(`/api/captures/${cap.id}/autodetect`, { channels: chans, buses: true });
+    const best = (r.best || []).filter((c) => c.decoder);
+    if (!best.length) { toast("protocol detection: nothing recognised in the first capture", "warn"); return; }
+    toast(`detected: ${best.map((c) => c.label).join(", ")}`, "ok");
+    addDetected(best);
+  } catch (e) { toast("protocol detection failed: " + e.message, "error"); }
+}
 
 // ---------------------------------------------------------------------------
 // channels
@@ -834,6 +857,7 @@ function markSelected() {
 }
 function onNewCapture(m) {
   S.caps.push(m.cap);
+  if (S.runDetectPending) { S.runDetectPending = false; detectFirstOfRun(m.cap); }
   if (m.dropped?.length) {
     const d = new Set(m.dropped);
     S.caps = S.caps.filter((c) => !d.has(c.id));
@@ -867,16 +891,55 @@ function showEmpty() { $("#empty").style.display = ""; $("#vbTitle").textContent
 // ---------------------------------------------------------------------------
 // annotations
 // ---------------------------------------------------------------------------
+// The protocol library decoders run in Python at ~650 k edges/s: on a busy capture they decode the
+// part around the view first (the window follows when you pan or zoom out); ours decode it all.
+const LIB_WINDOW_EDGES = 300000;
+function annWindow(decs) {
+  const lib = decs.filter((d) => d.type === "sigrok");
+  if (!lib.length || !S.cap) return null;
+  const chans = new Set(lib.flatMap((d) => Object.values(d.ch || {}).filter(validCh).map(Number)));
+  const busy = [...chans].reduce((n, c) => n + (S.cap.edges[c] || 0), 0);
+  if (busy <= LIB_WINDOW_EDGES) return null;
+  const span = S.V.end - S.V.start;
+  let a = Math.max(0, Math.floor(S.V.start - span)), b = Math.min(S.n, Math.ceil(S.V.end + span));
+  const most = Math.floor(LIB_WINDOW_EDGES * 4 * S.n / busy);          // samples holding ~1.2 M edges
+  if (b - a > most) {                                                 // wide view: the middle part
+    const c = (S.V.start + S.V.end) / 2;
+    a = Math.max(0, Math.floor(c - most / 2)); b = Math.min(S.n, a + most); a = Math.max(0, b - most);
+  }
+  return a <= 0 && b >= S.n ? null : [a, b];
+}
+let annTimer = null;
+function decBusyNote(win) {
+  if (!win) return "";
+  const part = win[1] - win[0] < S.V.end - S.V.start;
+  return part ? `library decoders: middle ${fmtSec((win[1] - win[0]) / S.rate, 0)} of the view — zoom in for more`
+              : `library decoders: ${fmtSec((win[1] - win[0]) / S.rate, 0)} around the view`;
+}
+function annFollowView() {                     // called on every view change
+  if (!S.annWin) return;
+  if (!$("#decBusy").textContent.startsWith("decoding")) setDecBusy(decBusyNote(S.annWin));
+  const w = S.annWin, inside = S.V.start >= w[0] && S.V.end <= w[1];
+  const wider = S.V.end - S.V.start > w[1] - w[0];               // zoomed out past it: re-centre
+  if (inside || (wider && Math.abs((S.V.start + S.V.end) / 2 - (w[0] + w[1]) / 2) < (w[1] - w[0]) / 4)) return;
+  clearTimeout(annTimer);
+  annTimer = setTimeout(() => { S.annFor = null; loadAnnotations(); }, 300);
+}
+function setDecBusy(text) { const b = $("#decBusy"); b.hidden = !text; b.textContent = text || ""; }
 async function loadAnnotations() {
   if (!S.cap) return;
-  const id = S.capId, key = id + JSON.stringify(serverDecoders());
-  if (S.annFor === key) return;
   const decs = serverDecoders();
-  if (!decs.length) { S.ann = []; S.annByRow = {}; S.annFor = key; renderAnnTable(); requestDraw(); return; }
+  const win = annWindow(decs);
+  const id = S.capId, key = id + JSON.stringify(serverDecoders()) + JSON.stringify(win);
+  if (S.annFor === key) return;
+  if (!decs.length) { S.ann = []; S.annByRow = {}; S.annFor = key; S.annWin = null; setDecBusy(""); renderAnnTable(); requestDraw(); return; }
+  S.annReq = key;
+  setDecBusy("decoding…");
   try {
-    const r = await post(`/api/captures/${id}/decode`, { decoders: decs });
-    if (S.capId !== id) return;
-    S.ann = r.ann; S.annFor = key;
+    const r = await post(`/api/captures/${id}/decode`, { decoders: decs, ...(win ? { window: win } : {}) });
+    if (S.capId !== id || S.annReq !== key) return;         // a newer request is on its way
+    S.ann = r.ann; S.annFor = key; S.annWin = win;
+    setDecBusy(decBusyNote(win));
     S.annByRow = {};
     for (const a of r.ann) (S.annByRow[a.row] ??= []).push(a);
     if (decs.some((x) => x.type === "sigrok" || x.type === "auto")) relayout();   // their rows are known only now
@@ -884,7 +947,7 @@ async function loadAnnotations() {
     S.previews[id] = previewText(r.ann);
     renderAnnTable(); runSearch(false); requestDraw();
     const it = $(`#capList .cap[data-id="${id}"] .prev`); if (it) it.textContent = S.previews[id];
-  } catch (e) { toast("decode failed: " + e.message, "error"); }
+  } catch (e) { if (S.annReq === key) { setDecBusy(""); toast("decode failed: " + e.message, "error"); } }
 }
 function previewText(ann) {
   const t = ann.filter((a) => a.kind !== "ctrl").slice(0, 60).map((a) => a.text.length === 1 ? a.text : a.text === "\\n" ? "⏎" : a.text === "\\r" ? "" : ` ${a.text} `).join("");
@@ -1391,6 +1454,7 @@ function setView(a, b) {
   S.V = { start: a, end: a + span };
   requestDraw();
   saveHash();
+  annFollowView();
 }
 let hashTimer = null;
 function saveHash() {
@@ -1733,8 +1797,12 @@ function syncSettingsForm() {
   for (const r of $$("#setRunMode input")) r.checked = r.value === mode;
   $("#setInterval").value = st.interval_s || 60;
   $("#setKeep").value = st.keep || "all";
+  $("#setRunDetect").checked = !!UI.runDetect;
   $("#rowKeepCh").hidden = $("#setKeep").value !== "activity";
   $("#rowUart").hidden = $("#setKeep").value !== "uart";
+  $("#rowDecoded").hidden = $("#setKeep").value !== "decoded";
+  fillKeepDecoders((st.keep_decoded || {}).decoder);
+  $("#setKeepMatch").value = (st.keep_decoded || {}).match || "";
   $("#setKeepCh").value = (st.keep_channels || []).map((c) => c + 1).join(",");
   const ku = st.keep_uart || {};
   $("#setUartCh").value = (ku.ch ?? 1) + 1; $("#setUartBaud").value = ku.baud ?? 115200; $("#setUartData").value = hexToInput(ku.data || "");
@@ -1779,6 +1847,7 @@ function pushSettings() {
     trigger_position: (+$("#setTrigPos").value || 0) / 100, trigger_timeout: +$("#setTrigWait").value || 10,
     channels: rec, rle: f.rle, glitch, gapless: mode === "gapless",
     keep_uart: { ch: (+$("#setUartCh").value || 2) - 1, baud: +$("#setUartBaud").value || 115200, data: inputToHex($("#setUartData").value) },
+    keep_decoded: { decoder: keepDecoderConfig(), match: $("#setKeepMatch").value },
     rearm: $("#setRearm").value, keep: $("#setKeep").value, keep_channels: ch,
     stop_on_activity: $("#setStopAct").checked, stop_after: +$("#setStopAfter").value || 0,
     interval_s: mode === "interval" ? clamp(+$("#setInterval").value || 1, 0.1, 86400) : 0,
@@ -1789,7 +1858,7 @@ for (const ch of [0, 1]) {
   $(`#pwm${ch}Stop`).onclick = () => post("/api/pwm", { channel: ch, stop: true }).catch((e) => toast(e.message, "error"));
 }
 $("#trigClear").onclick = () => post("/api/settings", { trigger: {} });
-for (const id of ["setRle", "setGlitch", "setUartCh", "setUartBaud", "setUartData", "setTrigWait", "setRecVisible", "setRate", "setDurMs", "setThr", "setRearm", "setKeepCh", "setStopAct", "setStopAfter", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
+for (const id of ["setKeepDec", "setKeepMatch", "setRle", "setGlitch", "setUartCh", "setUartBaud", "setUartData", "setTrigWait", "setRecVisible", "setRate", "setDurMs", "setThr", "setRearm", "setKeepCh", "setStopAct", "setStopAfter", "setMax"]) $("#" + id).addEventListener("change", pushSettings);
 $("#setRate").addEventListener("change", () => {        // keep the length within the new limit
   const maxch = LIM().max_channels[String(+$("#setRate").value)] || NCH;
   if (!$("#setRecVisible").checked && maxch < NCH && shownChans().length <= maxch) {
@@ -1815,7 +1884,27 @@ $("#setTrigPos").onchange = () => { $("#setTrigPosRange").value = $("#setTrigPos
 for (const r of $$("#setRunMode input[type=radio]")) r.onchange = pushSettings;
 $("#setInterval").onchange = () => { $("#setRunMode input[value=interval]").checked = true; pushSettings(); };
 $("#setInterval").onfocus = () => { $("#setRunMode input[value=interval]").checked = true; };
-$("#setKeep").onchange = () => { $("#rowKeepCh").hidden = $("#setKeep").value !== "activity"; $("#rowUart").hidden = $("#setKeep").value !== "uart"; pushSettings(); };
+$("#setRunDetect").onchange = (e) => { UI.runDetect = e.target.checked; saveUI("runDetect"); };
+$("#setKeep").onchange = () => {
+  $("#rowKeepCh").hidden = $("#setKeep").value !== "activity"; $("#rowUart").hidden = $("#setKeep").value !== "uart";
+  $("#rowDecoded").hidden = $("#setKeep").value !== "decoded"; pushSettings();
+};
+// "keep only with a decoded match": one of the decoders from the Decoders panel (its config is
+// sent along — the server has no decoder list of its own)
+function fillKeepDecoders(cur) {
+  const sel = $("#setKeepDec"), decs = UI.decoders.filter((d) => d.type !== "auto");
+  sel.innerHTML = "";
+  if (!decs.length) { sel.append(el("option", { value: "" }, "— add a decoder first —")); return; }
+  for (const d of decs) sel.append(el("option", { value: d.id }, `${d.name} (${decDesc(d)})`));
+  const hit = cur && decs.find((d) => d.name === cur.name && d.type === cur.type);
+  sel.value = hit ? hit.id : decs[0].id;
+}
+function keepDecoderConfig() {
+  const d = UI.decoders.find((x) => x.id === $("#setKeepDec").value);
+  if (!d) return null;
+  const { id, enabled, color, ...cfg } = d;
+  return cfg;
+}
 $("#dlgSettings").addEventListener("input", updateSummary);
 
 // ---- toolbar: sample rate and capture length ----

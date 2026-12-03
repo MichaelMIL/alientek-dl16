@@ -106,13 +106,24 @@ class Store:
             self.decode_cache.clear()
             self.detect_cache.clear()
 
-    def decode(self, cap: Cap, decoders: list[dict]) -> list[dict]:
+    def decode(self, cap: Cap, decoders: list[dict], window: tuple[int, int] | None = None) -> list[dict]:
+        """Annotations of `decoders` on a capture, cached. window (start, end): the protocol
+        library decoders (type "sigrok", slow) decode only that range; ours always all."""
+        if window:
+            decoders = [dict(d, start=int(window[0]), end=int(window[1]))
+                        if d.get("type") == "sigrok" and d.get("start") is None and d.get("end") is None else d
+                        for d in decoders]
         key = (cap.id, json.dumps(decoders, sort_keys=True))
         with self.lock:
             if key in self.decode_cache:
                 self.decode_cache.move_to_end(key)
                 return self.decode_cache[key]
-        ann = A.run_decoders(cap.signals, cap.rate, decoders)
+        if any(d.get("type") == "sigrok" for d in decoders):
+            # pure-Python decoders hold the GIL for seconds: run them in another process so the
+            # server (waveform, status, other decodes) stays responsive
+            ann = decode_pool().submit(A.run_decoders, cap.signals, cap.rate, decoders).result()
+        else:
+            ann = A.run_decoders(cap.signals, cap.rate, decoders)
         with self.lock:
             self.decode_cache[key] = ann
             while len(self.decode_cache) > 256:
@@ -142,6 +153,36 @@ class Store:
             for name in ("decode_cache", "detect_cache"):
                 c = getattr(self, name)
                 setattr(self, name, type(c)((k, v) for k, v in c.items() if cid is not None and k[0] != cid))
+
+
+_POOL = None
+_POOL_LOCK = threading.Lock()
+
+
+def decode_pool(reset: bool = False):
+    """Worker processes for the protocol library decoders (spawned once, reused); reset=True
+    starts fresh ones (after the decoder folders were reloaded)."""
+    global _POOL
+    import concurrent.futures, multiprocessing
+    with _POOL_LOCK:
+        if reset and _POOL is not None:
+            _POOL.shutdown(wait=False, cancel_futures=True)
+            _POOL = None
+        if _POOL is None:
+            _POOL = concurrent.futures.ProcessPoolExecutor(max_workers=2,
+                                                           mp_context=multiprocessing.get_context("spawn"),
+                                                           initializer=_watch_parent, initargs=(os.getpid(),))
+        return _POOL
+
+
+def _watch_parent(pid: int):
+    """In a decode worker: exit when the server process is gone (even if it was killed)."""
+    def watch():
+        while True:
+            time.sleep(1)
+            if os.getppid() != pid:
+                os._exit(0)
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def jsonable(v):
@@ -185,7 +226,8 @@ class Worker(threading.Thread):
                          "threshold_v": P.DEFAULT_THRESHOLD_V,
                          "trigger": {}, "trigger_position": 0.1, "trigger_timeout": 10.0,
                          "channels": [], "rle": False, "glitch": {}, "gapless": False, "roll_chunk_s": 0.5,
-                         "keep_uart": {"ch": 1, "baud": 115200, "data": ""}, "pwm": {"0": None, "1": None}}
+                         "keep_uart": {"ch": 1, "baud": 115200, "data": ""},
+                         "keep_decoded": {"decoder": None, "match": ""}, "pwm": {"0": None, "1": None}}
         self.stats = {"captures": 0, "skipped": 0, "errors": 0, "cycle_s": None,
                       "coverage": None, "run_start": None, "run_captures": 0}
         self._stop = threading.Event()
@@ -383,8 +425,14 @@ class Worker(threading.Thread):
             kw["glitch"] = {str(int(c)): float(ns) for c, ns in (kw["glitch"] or {}).items() if float(ns) > 0}
             if any(not 0 <= int(c) < D.NCH or not ns <= 1e9 for c, ns in kw["glitch"].items()):
                 raise ValueError("glitch filter: channels 0 … 15, width up to 1e9 ns")
-        if "keep" in kw and kw["keep"] not in ("all", "activity", "uart"):
+        if "keep" in kw and kw["keep"] not in ("all", "activity", "uart", "decoded"):
             raise ValueError(f"unknown keep mode {kw['keep']!r}")
+        if "keep_decoded" in kw:
+            k = {**cur["keep_decoded"], **(kw["keep_decoded"] or {})}
+            dec = k.get("decoder")
+            if dec is not None and not (isinstance(dec, dict) and dec.get("type")):
+                raise ValueError("keep_decoded.decoder must be a decoder config with a type")
+            kw["keep_decoded"] = {"decoder": dec, "match": str(k.get("match") or "")}
         if "keep_uart" in kw:
             u = {**cur["keep_uart"], **(kw["keep_uart"] or {})}
             u = {"ch": int(u["ch"]), "baud": int(u["baud"]), "data": bytes.fromhex(u["data"] or "").hex()}
@@ -567,6 +615,15 @@ class Worker(threading.Thread):
         if self.settings["keep"] == "uart":
             u = self.settings["keep_uart"]
             active = not u["data"] or bool(A.find_uart(seen[u["ch"]], c.rate, bytes.fromhex(u["data"]), u["baud"]))
+        elif self.settings["keep"] == "decoded":       # software trigger on any decoder's output
+            k = self.settings["keep_decoded"]
+            if k["decoder"] and k["match"]:
+                try:
+                    ann = A.run_decoders(seen, c.rate, [dict(k["decoder"], name=k["decoder"].get("name") or "keep")])
+                    active = bool(A.find_decoded(ann, k["match"]))
+                except Exception as e:                  # a broken decoder config keeps everything
+                    self.srv.log(f"decoded match failed: {e}", "error")
+                    active = True
         if self.settings["keep"] != "all" and not active:
             self.stats["skipped"] += 1
             self.srv.publish({"type": "skipped", "seq": self.seq, "stats": self.stats})
@@ -658,6 +715,7 @@ class Server:
         r.add_post(r"/api/captures/{id:\d+}/copy_channel", self.h_copy_channel)
         r.add_get("/api/sigrok/decoders", self.h_sigrok)
         r.add_post("/api/sigrok/reload", self.h_sigrok)
+        r.add_get("/api/sigrok/source", self.h_sigrok_source)
         r.add_get("/api/recordings", self.h_recordings)
         r.add_post("/api/recordings/load", self.h_rec_load)
 
@@ -782,8 +840,10 @@ class Server:
     async def h_decode(self, req):
         cap = self.store.get(int(req.match_info["id"]))
         body = await req.json()
-        ann = await self.run_blocking(self.store.decode, cap, body.get("decoders", []))
-        return web.json_response({"id": cap.id, "ann": ann})
+        win = body.get("window")
+        win = (int(win[0]), int(win[1])) if win else None
+        ann = await self.run_blocking(self.store.decode, cap, body.get("decoders", []), win)
+        return web.json_response({"id": cap.id, "ann": ann, "window": list(win) if win else None})
 
     async def h_autodetect(self, req):
         """Protocol auto-detection: {channels?: [0-based], start?, end?, buses?: true} → the
@@ -902,8 +962,18 @@ class Server:
         dec = await self.run_blocking(sigrok.reload if reload else sigrok.list_decoders)
         if reload:
             self.store.forget(None)
+            decode_pool(reset=True)                     # the worker processes reload too
         return web.json_response({"available": True, "decoders": dec, "custom_dir": sigrok.CUSTOM_DIR,
-                                  "folders": [{"path": d, "origin": sigrok._origin(d)} for d in sigrok._dirs()]})
+                                  "folders": [{"path": d, "origin": sigrok._origin(d)} for d in sigrok._dirs()],
+                                  "broken": dict(sigrok._BROKEN)})
+
+    async def h_sigrok_source(self, req):
+        """Read-only: the Python files of one decoder (for the MCP tools that write custom ones)."""
+        from atk import sigrok
+        try:
+            return web.json_response(await self.run_blocking(sigrok.source, req.query.get("id", "")))
+        except (ModuleNotFoundError, OSError) as e:
+            raise web.HTTPNotFound(text=str(e))
 
     async def h_import(self, req):
         """Open an ATK-Logic session file (.atkdl, request body) as a new capture."""
@@ -985,6 +1055,8 @@ def main():
 
     async def on_stop(app):
         srv.worker.shutdown()
+        if _POOL is not None:
+            _POOL.shutdown(wait=False, cancel_futures=True)
         for ws in list(srv.clients):
             await ws.close()
 

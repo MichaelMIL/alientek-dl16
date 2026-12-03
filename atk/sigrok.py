@@ -28,10 +28,15 @@ import numpy as np
 # extra "ATK signs" annotations), which adds 96 decoders such as MIPI DSI, SDIO.
 CUSTOM_DIR = os.environ.get("ATK_DECODERS") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "decoders")
-VENDOR_DIR = "/opt/apps/atk-logic/decoders"
+# ATK-Logic's decoder folder: $ATK_LOGIC_DIR/decoders (Windows / macOS: where it is installed)
+VENDOR_DIR = os.path.join(os.environ["ATK_LOGIC_DIR"], "decoders") if os.environ.get("ATK_LOGIC_DIR") \
+    else "/opt/apps/atk-logic/decoders"
 SEARCH_PATH = [p for p in (os.environ.get("SIGROKDECODE_DIR"), CUSTOM_DIR,
                            "/usr/share/libsigrokdecode/decoders",
                            "/usr/local/share/libsigrokdecode/decoders",
+                           "/opt/homebrew/share/libsigrokdecode/decoders",                 # macOS
+                           "/Applications/PulseView.app/Contents/share/libsigrokdecode/decoders",
+                           r"C:\Program Files\sigrok\PulseView\share\libsigrokdecode\decoders",  # Windows
                            VENDOR_DIR) if p]
 
 OUTPUT_ANN, OUTPUT_PYTHON, OUTPUT_BINARY, OUTPUT_META, OUTPUT_LOGIC = range(5)
@@ -200,6 +205,8 @@ def _copies(pid: str) -> list[str]:
 
 def _load(pid: str, d: str | None = None):
     """Decoder class of id pid, from the first folder that has it (or from folder d)."""
+    if pid == "ir_irmp":
+        _preload_irmp()
     if d is None:
         d, folder = _where(pid)
     else:
@@ -234,6 +241,7 @@ def _load(pid: str, d: str | None = None):
 
 
 _LIST: list | None = None
+_BROKEN: dict = {}            # decoder id → why it didn't load (shown for custom decoders)
 
 
 def available() -> bool:
@@ -250,12 +258,30 @@ def _origin(d: str) -> str:
     return "atk-logic" if os.path.abspath(d) == os.path.abspath(VENDOR_DIR) else "sigrok"
 
 
+LIBIRMP = os.environ.get("ATK_LIBIRMP") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib", "libirmp.so")
+
+
+def _preload_irmp() -> bool:
+    """Load libirmp.so for ir_irmp: from the system, or the one tools/irmp/build_irmp.sh built
+    (lib/libirmp.so, $ATK_LIBIRMP). Loaded globally, the decoder's own dlopen("libirmp.so")
+    finds it by its soname."""
+    import ctypes, ctypes.util
+    if ctypes.util.find_library("irmp"):
+        return True
+    if os.path.isfile(LIBIRMP):
+        try:
+            ctypes.CDLL(LIBIRMP, mode=ctypes.RTLD_GLOBAL)
+            return True
+        except OSError:
+            return False
+    return False
+
+
 def _needs(pid: str) -> str | None:
     """A native library the decoder loads, if it is missing (ir_irmp → libirmp.so)."""
-    if pid == "ir_irmp":
-        import ctypes.util
-        if not ctypes.util.find_library("irmp"):
-            return "libirmp.so (IRMP, built from the libsigrokdecode sources)"
+    if pid == "ir_irmp" and not _preload_irmp():
+        return "libirmp.so — build it with tools/irmp/build_irmp.sh"
     return None
 
 
@@ -275,7 +301,13 @@ def list_decoders() -> list[dict]:
             seen.add(pid)
             try:
                 cls = _load(pid)
-            except Exception:                              # noqa: BLE001 — skip broken decoders
+            except Exception as e:                         # noqa: BLE001 — skip broken decoders
+                import traceback
+                tb = [f for f in traceback.extract_tb(e.__traceback__) if f.filename.startswith(d)]
+                where = f" ({os.path.relpath(tb[-1].filename, d)}:{tb[-1].lineno})" if tb else ""
+                if isinstance(e, SyntaxError) and e.filename:
+                    where = f" ({os.path.relpath(e.filename, d)}:{e.lineno})"
+                _BROKEN[pid] = f"{type(e).__name__}: {e}{where}"
                 continue
             outs = list(getattr(cls, "outputs", []))
             for other in _copies(pid)[1:]:              # a stack may need another copy's output
@@ -284,7 +316,8 @@ def list_decoders() -> list[dict]:
                 except Exception:                         # noqa: BLE001 — upper layers)
                     pass
             ins = list(getattr(cls, "inputs", []))
-            out.append({"id": cls.id, "source": d, "origin": _origin(d), "name": cls.name,
+            out.append({"id": cls.id, "source": d, "folder": _folders(d).get(pid, pid),
+                        "origin": _origin(d), "name": cls.name,
                         "longname": getattr(cls, "longname", ""), "desc": getattr(cls, "desc", ""),
                         "tags": list(getattr(cls, "tags", [])),
                         "kind": "base" if "logic" in ins else "upper",
@@ -326,6 +359,19 @@ def _chain(pid: str, by: dict) -> list[str] | None:
     return None
 
 
+def source(pid: str, limit: int = 200_000) -> dict:
+    """The Python files of decoder pid (pd.py, __init__.py, helpers): {id, path, origin, files}."""
+    d, folder = _where(pid)
+    path = os.path.join(d, folder)
+    files, total = {}, 0
+    for f in sorted(os.listdir(path), key=lambda f: (f != "pd.py", f != "__init__.py", f)):
+        if f.endswith(".py") and total < limit:
+            text = open(os.path.join(path, f), encoding="utf-8", errors="replace").read()
+            files[f] = text[:limit - total]
+            total += len(files[f])
+    return {"id": pid, "path": path, "origin": _origin(d), "files": files}
+
+
 def chain_for(pid: str) -> list[str]:
     """The stack to run for decoder pid: [pid] for a base decoder, e.g. ["i2c", "eeprom24xx"]
     for eeprom24xx."""
@@ -355,6 +401,7 @@ def reload() -> list[dict]:
     global _LIST
     _LIST = None
     _FOLDERS.clear()
+    _BROKEN.clear()
     for k in [k for k in sys.modules if k.startswith("_atk_srd_")]:
         del sys.modules[k]
     return list_decoders()

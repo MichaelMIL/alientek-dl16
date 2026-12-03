@@ -146,6 +146,21 @@ A decoder that raises an exception keeps the annotations it made so far, plus an
 annotation with the exception (`decoder stopped: …`), as in libsigrokdecode. `print()` output is
 dropped.
 
+## 5. Let an AI write it (MCP)
+
+The MCP server has three tools for this, so you can ask an assistant e.g. *"write a decoder for
+the 3-wire protocol on CH05–CH07 of the last capture"*:
+
+- `read_decoder_source("uart")` — the code of any installed decoder, as a model;
+- `create_custom_decoder(decoder_id, pd_py, …, test_channels={…})` — checks the code (syntax,
+  `class Decoder`, matching `id`), writes `decoders/<id>/`, reloads the library and runs it on a
+  capture; a load error comes back with file and line, so the assistant can fix and retry
+  (`overwrite=True`);
+- `delete_custom_decoder(decoder_id)`.
+
+This guide is also available to the assistant as the MCP resource `atk://docs/custom-decoders`.
+The web app must run on the same machine (it reads the same `decoders/` folder).
+
 ## Notes
 
 - `atk.sigrok` is a pure-Python stand-in for libsigrokdecode's `sigrokdecode` module (API 3).

@@ -46,6 +46,8 @@ SHOTS = [
     ("webapp_settings_run.png", "", "document.querySelector('#btnSettings').click(); await __sleep(200); setPane('run');", 0.6),
     ("webapp_export_menu.png", "", "document.querySelector('#btnExport').click();", 0.5),
     ("webapp_recordings.png", "", "document.querySelector('#btnRecordings').click();", 1.0),
+    ("webapp_search.png", "act", "const s=document.querySelector('#search'); s.value='world';"
+                                 "s.dispatchEvent(new Event('input'));", 1.0),
     ("webapp_find.png", "act", "await __fill(); const m=document.querySelector('#searchMode'); m.value='wave'; m.onchange();"
                                "const s=document.querySelector('#search'); s.value='CH02=F';"
                                "s.dispatchEvent(new Event('input')); await __sleep(700);"
@@ -76,8 +78,6 @@ SHOTS = [
                                "document.querySelector(\"[data-path='ch.scl']\").value='7';"
                                "document.querySelector(\"[data-path='ch.sda']\").value='6';", 0.8,
      "data/vendor_samples/eeprom_24c02_i2c.atkdl"),
-    ("webapp_search.png", "act", "const s=document.querySelector('#search'); s.value='world';"
-                                 "s.dispatchEvent(new Event('input'));", 1.0),
     ("webapp_trigger.png", "act", "await fetch('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'},"
                                   " body: JSON.stringify({trigger: {'1': 'F'}})}); await __sleep(800);", 1.0),
     ("webapp_pwm.png", "", "const J = {'Content-Type': 'application/json'};"
@@ -97,7 +97,8 @@ SHOTS = [
                            "const set = (b) => fetch('/api/settings', {method: 'POST', headers: H, body: JSON.stringify(b)});"
                            "await set({rle: true, depth: 400000000, trigger: {}}); await __sleep(500);"
                            "await fetch('/api/capture', {method: 'POST'}); await __sleep(25000);"
-                           "setView(0, S.n); await __fill();", 1.0),
+                           "setView(0, S.n); await __fill();"
+                           "setTimeout(() => set({rle: false, depth: 10000000}), 1500);", 1.0),   # restore after the shot
 ]
 
 

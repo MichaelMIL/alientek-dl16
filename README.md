@@ -1,5 +1,7 @@
 # ATK DL16 Plus — open driver & web app
 
+[![tests](https://github.com/MichaelMIL/alientek-dl16/actions/workflows/tests.yml/badge.svg)](https://github.com/MichaelMIL/alientek-dl16/actions/workflows/tests.yml)
+
 A reverse-engineered, pure-Python driver for the **ALIENTEK ATK DL16 Plus** 16-channel USB
 logic analyzer, plus a browser-based analyzer app built on it.
 
@@ -30,7 +32,8 @@ logic analyzer, plus a browser-based analyzer app built on it.
   library of 200+ decoders**: every protocol of ATK-Logic's base and upper-layer lists (SWD, USB PD,
   MIPI DSI, Modbus, DS18B20, 24xx EEPROM, nRF24L01, …) when ATK-Logic or libsigrokdecode is
   installed, searchable, with upper layers stacked on their base automatically — and your own
-  decoders from `decoders/` ([custom-decoders.md](docs/custom-decoders.md)).
+  decoders from `decoders/` ([custom-decoders.md](docs/custom-decoders.md)), which an AI assistant
+  can also write for you through the MCP server (`create_custom_decoder`).
 * **Protocol auto-detection** — point it at a pin (or a few) and get the protocol with its
   settings: UART baud/format/polarity, CAN bit rate, 1-Wire, WS2812, IR, DHT11, USB PD, PWM, and
   buses with the role of each line (I²C, SPI mode, SWD, JTAG, I²S, …), verified by decoding and
@@ -39,6 +42,8 @@ logic analyzer, plus a browser-based analyzer app built on it.
 * **Timed runs and export** — continuous capture every N seconds; export to sigrok `.sr`, VCD,
   CSV (decoded data), raw binary (`.bin`, 16-bit samples) or the vendor's `.atkdl`; open `.atkdl`
   sessions from ATK-Logic (examples in `data/vendor_samples/`).
+* **Software triggers on any protocol** — keep (or stop at) only the captures whose decoded data
+  matches, e.g. I²C bytes `0x50 10`, an SPI command, a CAN ID or UART text, with any decoder.
 * **Web app** — waveform viewer with zoom/pan/cursors/measurements, live serial console,
   capture history, software trigger, recording to disk, search, light/dark themes.
 * **Export** — sigrok `.sr` (PulseView), `.vcd` (with real timing across captures), `.csv`.
@@ -60,15 +65,16 @@ logic analyzer, plus a browser-based analyzer app built on it.
 ```bash
 # 1. environment
 python3 -m venv myenv && source myenv/bin/activate
-pip install -r requirements.txt
+pip install -e .                         # (or: pip install -r requirements.txt for the pinned set)
+                                         # → commands atk-web, atk-mcp, atk-record
 
-# 2. let normal users open the analyzer (once)
+# 2. let normal users open the analyzer (once; Linux — Windows / macOS: docs/other-platforms.md)
 echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="ffcc", MODE="0666"' \
   | sudo tee /etc/udev/rules.d/99-atk-logic-analyzer.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
 
 # 3a. web app
-python3 -m webapp --open                 # → http://127.0.0.1:8080
+atk-web --open                           # (= python3 -m webapp --open) → http://127.0.0.1:8080
 
 # 3b. or let an AI assistant drive it (Claude Code picks up .mcp.json in this repo)
 claude mcp add atk-logic -- "$PWD/myenv/bin/python3" "$PWD/mcp_server/server.py"
@@ -103,8 +109,9 @@ power cycle.
 | [docs/mcp-server.md](docs/mcp-server.md) | MCP server for AI assistants |
 | [docs/autodetect.md](docs/autodetect.md) | Protocol auto-detection: protocols, how each is recognised, results, limits |
 | [docs/custom-decoders.md](docs/custom-decoders.md) | Writing your own protocol decoder for the protocol library |
+| [docs/other-platforms.md](docs/other-platforms.md) | Windows and macOS setup (untested) |
 | [docs/hardware.md](docs/hardware.md) | The analyzer and the D1 mini test rig |
-| [Presentation (PDF)](docs/presentation/alientek-dl16-presentation.pdf) | 23 slides: the project, how we took control of the device, and the MCP server |
+| [Presentation (PDF)](docs/presentation/alientek-dl16-presentation.pdf) | 27 slides: the project, how we took control of the device, the MCP server, protocol auto-detection, the protocol library and the D1 mini test bench |
 
 ## How it works, in one picture
 

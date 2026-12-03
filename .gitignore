@@ -26,3 +26,6 @@ data/exports/
 
 # generated scene files of the D1 mini protocol firmware (python3 firmware/esp_protocols/build.py)
 firmware/esp_protocols/build/
+
+# pip install -e . metadata
+*.egg-info/

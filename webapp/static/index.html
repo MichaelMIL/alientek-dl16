@@ -16,7 +16,7 @@
   </div>
 
   <div class="devpill" id="devPill" title="Analyzer status">
-    <span class="dot"></span><span id="devText">offline</span>
+    <span class="dot"></span><span id="devText">offline</span><span class="led" id="devLed" title="Analyzer LED"></span>
   </div>
 
   <div class="group">
@@ -104,6 +104,7 @@
   <section class="center">
     <div class="viewbar">
       <div class="vb-title" id="vbTitle">No capture yet — press <kbd>Space</kbd> to capture</div>
+      <span class="decbusy" id="decBusy" hidden></span>
       <div class="vb-tools">
         <div class="search">
           <select id="searchMode" title="what to search"><option value="dec">data</option><option value="wave">waveform</option></select>
@@ -247,12 +248,16 @@
                 <option value="all">all</option>
                 <option value="activity">only with activity</option>
                 <option value="uart">only with matching UART data</option>
+                <option value="decoded">only with a decoded match (any decoder)</option>
               </select></label>
             <label id="rowKeepCh">Activity on channels
               <input id="setKeepCh" placeholder="e.g. 1,2 — empty = any channel"></label>
             <label id="rowUart" hidden>UART match
               <span class="inline"><span class="muted">CH</span><input id="setUartCh" type="number" min="1" max="16" class="num3" title="channel"><input id="setUartBaud" type="number" min="1" class="num6" title="baud rate"><span class="muted">baud</span></span>
               <input id="setUartData" placeholder="text, or hex bytes: 0x68 65" title="text, or hex bytes starting with 0x"></label>
+            <label id="rowDecoded" hidden>Decoded match
+              <select id="setKeepDec" title="one of your decoders (Decoders panel)"></select>
+              <input id="setKeepMatch" placeholder="text, or bytes in a row: 0x50 10" title="text (inside one annotation or across UART characters), or bytes one after another starting with 0x"></label>
             <label>Stop after
               <span class="inline"><input id="setStopAfter" type="number" min="0" placeholder="never" class="num6"><span class="muted">captures</span></span></label>
             <label>Captures kept in memory
@@ -264,6 +269,7 @@
               </select></label>
           </div>
           <label class="chk"><input type="checkbox" id="setStopAct"> Stop the run at the first capture that is kept by the filter</label>
+          <label class="chk"><input type="checkbox" id="setRunDetect"> Detect the protocols on the first capture of a run and add their decoders</label>
         </section>
 
         <!-- PWM -->

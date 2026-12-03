@@ -48,7 +48,8 @@ python3 -m webapp --open       # → http://127.0.0.1:8080
 
 On start-up the server connects to the analyzer and boots it — no vendor software is
 involved. The status pill turns green (**ready · DL16 Plus**; firmware versions and USB location in its
-tooltip) when the device is booted.
+tooltip) when the device is booted. The small chip at its right end shows the colour the analyzer's
+own LED should have: red = not connected, green = connected, blue = capturing.
 
 **Several analyzers:** run one backend per analyzer, each on its own port:
 `python3 -m webapp --port 8080 --device 3-9` and `python3 -m webapp --port 8081 --device 3-10`.
@@ -169,13 +170,17 @@ set (e.g. from PulseView) and your own decoders, 211 here:
 
 ![The 24xx EEPROM decoder on top of I²C](images/webapp_sigrok.png)
 
-Very busy captures (more than 3 M edges on the decoder's channels) are refused; zoom in or use
-the Python `start`/`end` window. Opening a vendor `.atkdl` file uses these decoders when its
+The library decoders are written in Python (about 650 k edges/s) and run in a separate worker
+process, so the viewer stays responsive while they work ("decoding…" next to the capture title).
+On a busy capture (more than 300 k edges on their channels) they decode the part around the view
+first — 3 view widths, or the middle ~1.2 M edges' worth when zoomed far out — and the note says
+so ("library decoders: 30 ms around the view"); pan or zoom out of that range and the new range is
+decoded after a short pause. Our own decoders always decode the whole capture. Opening a vendor `.atkdl` file uses these decoders when its
 stored decoders have no built-in equivalent.
 
 **Custom protocols:** put a decoder in the repo's `decoders/` folder (two examples are there) and
 click **Reload** at the bottom of the dialog — see [custom-decoders.md](custom-decoders.md).
-`ir_irmp` is listed but needs the native `libirmp.so` (IRMP), which ATK-Logic doesn't install.
+`ir_irmp` needs the native IRMP library, which ATK-Logic doesn't install: `tools/irmp/build_irmp.sh` builds it into `lib/libirmp.so` (no root, no glib) and the library picks it up.
 
 ### Waveform search
 
@@ -297,6 +302,8 @@ Settings (gear icon) for unattended runs:
 | **Keep captures: only with activity** | software trigger — captures with no edges (on the *trigger channels*, or any channel) are discarded |
 | **Trigger channels** | e.g. `1,2`; empty = any channel |
 | **Keep captures: only with UART data** + **UART match** | software serial trigger — keep only captures whose 8N1 UART (channel, baud) contains the text, or hex bytes starting with `0x`. Combine it with a hardware falling-edge trigger on that channel. Can miss data between captures |
+| **Keep captures: only with a decoded match** + **Decoded match** | software trigger on **any** decoder from the Decoders panel (I²C, SPI, CAN, library protocols …): keep only captures whose decoded data contains the text (inside one annotation or across UART characters, case-insensitive) or the bytes `0x50 10` one after another in one row (I²C: address 0x50, then 0x10). With *Stop the run at the first capture that is kept* it stops at the first match |
+| **Detect the protocols on the first capture of a run** | Run starts as usual; the first capture goes through protocol auto-detection and the decoders it finds are added (like Detect protocols → Add all best) |
 | **Gap-free continuous run (roll mode)** | Run streams continuously and cuts the stream into 0.5 s captures with no sample lost (coverage 100 %); needs rate × channels ≤ 320 MS/s, ignores trigger / interval / RLE. A settings change restarts the stream (one short gap) |
 | **Stop continuous run on activity / UART match** | stop as soon as a capture with activity arrives |
 | **Stop after N captures** | stop automatically |
@@ -323,7 +330,11 @@ For long unattended recordings without a browser use [`atk/record.py`](python-li
 
 ## Export
 
-**Export → ATK-Logic session (.atkdl)** writes the current capture in the vendor's format;
+**Export → ATK-Logic session (.atkdl)** writes the current capture in the vendor's format —
+ATK-Logic opens it with the channel names and waveforms:
+
+![Our .atkdl export opened in ATK-Logic](images/atkdl_in_atk_logic.png)
+
 **Export → Samples (.csv)** writes one row per change of any channel in ATK-Logic's CSV layout
 (`; Sample rate:` … header, `SystemTime, Time(s), CH…`). The **Recordings** dialog can also copy a
 channel from another capture with the same sample rate into the shown one, aligned at the start or
@@ -399,7 +410,7 @@ All bodies are JSON.
 
 | Method & path | Body | Effect |
 |---------------|------|--------|
-| `GET /api/status` | | state, `led` (the analyzer's LED: `red` = not connected, `green` = connected, `blue` = capturing), identity, settings, statistics; `next_capture_in` = seconds until the next capture while a continuous run pauses for `interval_s` (else `null`) |
+| `GET /api/status` | | state, `led` (the analyzer's LED: `red` = not connected, `green` = connected, `blue` = capturing; the chip in the status pill), identity, settings, statistics; `next_capture_in` = seconds until the next capture while a continuous run pauses for `interval_s` (else `null`) |
 | `POST /api/connect` | `{"allow_atk": true}` | (re)connect and boot |
 | `POST /api/disconnect` | | release the device |
 | `POST /api/capture` | | one capture |

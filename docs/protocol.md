@@ -160,6 +160,7 @@ channel 2 jumper: 1 kHz … 20 MHz exact (to the 5 ns step), duty within 0.04 %.
 ## 5. Boot sequence
 
 ```
+(data still arriving?        a capture from a killed session is streaming: CMD_STOP, drain)
 CMD_PROBE                    repeat until identity (0xFF = not ready)
 CMD_PROBE_7                  (byte 8 = 7, as ATK-Logic) → 1 reply
 CMD_CFG_0, CMD_CFG_1         → 2 acks

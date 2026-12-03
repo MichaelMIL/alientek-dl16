@@ -32,8 +32,9 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
 - [x] **Decoder tests on vendor captures** — run UART, I²C, SPI, CAN and WS2812 on
   `data/vendor_samples/*.atkdl`. Take baud rates etc. from the decoder JSON inside each file
   (Modbus failed only because 115200 was guessed)
-- [x] **`.atkdl` export** — write captures in the vendor format (round trip tested; not yet
-  opened in ATK-Logic itself)
+- [x] **`.atkdl` export** — write captures in the vendor format (round trip tested; opens in
+  ATK-Logic with channel names and waveforms, checked 2026-12-03:
+  docs/images/atkdl_in_atk_logic.png)
 - [x] **Device overflow** — the end frame's status byte is `01` on a memory overflow; the driver
   reports "device memory overflow". Found on the way: buffered captures can be much longer
   (the device keeps sending while it records), limits raised and verified (docs/protocol.md §7)
@@ -54,7 +55,7 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
   from the vendor folder, after the standard ones
 - [x] ~~**Older `.atkdl` variant**~~ — there is none: the `key=value` keys are in the root
   `channel.ini` (rate in kHz, pre-trigger, decoder ids, dates). Now read, and written by our export
-  (the vendor app probably needs it to open our files; still not opened in ATK-Logic itself)
+  (ATK-Logic opens our files, checked 2026-12-03)
 - [x] **Per-sample CSV export** — ATK-Logic's layout, one row per change (web app, MCP `samples`)
 - [x] **Import one channel from another session** — copy a channel between captures of the same
   rate, aligned at the start or at the triggers (web app Recordings dialog, MCP `copy_channel`)

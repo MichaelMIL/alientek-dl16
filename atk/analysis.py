@@ -13,6 +13,8 @@ waveform summaries, measurements and decoders cheap.
 from __future__ import annotations
 
 import io, zipfile
+import re
+
 import numpy as np
 
 SAMPLE_RATE = 20_000_000
@@ -674,6 +676,56 @@ def decode_ws2812(sig: Signal, rate: float, order: str = "GRB", t0h_max_us: floa
         if gap[b - 1]:
             put(fall[b - 1], nxt[b - 1], "RESET")
     return out
+
+
+_HEX_TOKEN = re.compile(r"(?<![0-9A-Za-z])(?:0x)?([0-9A-Fa-f]{1,2})(?![0-9A-Za-z])")
+
+
+def _ann_bytes(a: dict) -> list[int]:
+    """Byte values an annotation shows: a single character → its value (UART text), else the hex
+    numbers in its text ("W 50" → 0x50, "00 EF 40 18"), else its value."""
+    t, v = str(a.get("text", "")), a.get("val")
+    if isinstance(v, int) and len(t) == 1:
+        return [v]
+    toks = [int(m, 16) for m in _HEX_TOKEN.findall(t)]
+    return toks or ([v] if isinstance(v, int) and 0 <= v < 256 else [])
+
+
+def find_decoded(ann: list[dict], match: str) -> list[int]:
+    """Start samples where decoded data matches — a software trigger for any decoder.
+    match "0x50 10 …" (starts with 0x): these bytes one after another in one decoder row;
+    otherwise text, case-insensitive, inside one annotation or across a row of one-character
+    annotations (UART text)."""
+    match = match.strip()
+    if not match:
+        return []
+    rows: dict[str, list[dict]] = {}
+    for a in ann:
+        if a.get("kind") == "data":
+            rows.setdefault(a["row"], []).append(a)
+    hits = set()
+    if match.lower().startswith("0x"):
+        want = [int(x, 16) for x in re.findall(r"[0-9A-Fa-f]{1,2}", match.lower().replace("0x", " "))]
+        for items in rows.values():
+            seq = [(b, a["s"]) for a in sorted(items, key=lambda a: a["s"]) for b in _ann_bytes(a)]
+            vals = [b for b, _ in seq]
+            for k in range(len(vals) - len(want) + 1):
+                if vals[k:k + len(want)] == want:
+                    hits.add(seq[k][1])
+        return sorted(hits)
+    m = match.lower()
+    for items in rows.values():
+        items = sorted(items, key=lambda a: a["s"])
+        for a in items:
+            if m in str(a["text"]).lower():
+                hits.add(a["s"])
+        chars = [(a["s"], str(a["text"])) for a in items if len(str(a["text"])) == 1]
+        text = "".join(c for _, c in chars).lower()
+        k = text.find(m)
+        while k >= 0:
+            hits.add(chars[k][0])
+            k = text.find(m, k + 1)
+    return sorted(hits)
 
 
 def run_decoders(signals: list[Signal], rate: float, decoders: list[dict]) -> list[dict]:

@@ -284,7 +284,25 @@ class ATK:
         return out
 
     # -- boot --------------------------------------------------------------
+    def _flush_stream(self, window: float = 0.5) -> bool:
+        """Empty what the analyzer still sends. If data keeps coming for `window` seconds, a
+        capture from an earlier session (killed mid-capture) is still streaming: STOP it.
+        Returns True if one was stopped."""
+        t_end, quiet = time.monotonic() + window, 0
+        while time.monotonic() < t_end:
+            if self._read(XFER, 50) is None:
+                quiet += 1
+                if quiet >= 2:
+                    return False
+            else:
+                quiet = 0
+        self._v("[boot] a capture is still streaming — STOP")
+        self._write(P.CMD_STOP, "STOP")
+        self._drain(XFER, 200, quiet=2)
+        return True
+
     def _probe(self, tries=40) -> dict | None:
+        self._flush_stream()
         self._drain(512, 50, quiet=2)
         for _ in range(tries):
             self._write(P.CMD_PROBE)

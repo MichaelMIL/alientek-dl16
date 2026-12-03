@@ -1,0 +1,32 @@
+# Offline tests (no analyzer needed). The protocol-library tests skip themselves without
+# libsigrokdecode's decoders; here they run against the ones from Ubuntu's package.
+name: tests
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libusb-1.0-0
+          sudo apt-get install -y libsigrokdecode4 || echo "no libsigrokdecode: protocol-library tests skip"
+      - name: Python packages
+        run: pip install -e .
+      - name: Tests
+        run: |
+          set -e
+          for t in tests/test_decoders.py tests/test_vendor_samples.py tests/test_interval_export.py \
+                   tests/test_autodetect.py tests/test_autodetect_bus.py tests/test_autodetect_api.py \
+                   tests/test_esp_protocols.py tests/test_software_trigger.py \
+                   tests/test_sigrok.py tests/test_protocol_library.py; do
+            echo "::group::$t"; python3 "$t"; echo "::endgroup::"
+          done
