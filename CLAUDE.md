@@ -33,6 +33,7 @@ Reverse-engineer the USB protocol and write a Python driver that boots and captu
 | `tests/` | offline tests (`python3 tests/test_*.py`, list in tests/README.md; CI runs them) — run after changes |
 | `requirements.txt` | Pinned dependencies (`pyproject.toml`: `pip install -e .` gives the commands `atk-web`, `atk-mcp`, `atk-record`) |
 | `.github/workflows/tests.yml` | CI: the offline tests on every push |
+| `packaging/` + `.github/workflows/release.yml` | release bundles (PyInstaller, `atk` = `atk/cli.py`: web / mcp / record) for Linux, Windows, macOS + wheel; `git tag vX.Y.Z && git push origin vX.Y.Z` publishes a GitHub release (notes in `packaging/release-notes/`). Version: `atk/__init__.py`. Paths: `atk/paths.py` (checkout / bundle folder / per-user dir) |
 
 ## Boot Sequence (6 Phases) — from Wireshark analysis
 See `docs/protocol.md` for full detail.

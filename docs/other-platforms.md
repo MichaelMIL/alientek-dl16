@@ -1,5 +1,10 @@
 # Windows and macOS
 
+**Easiest:** the release bundles on the
+[releases page](https://github.com/MichaelMIL/alientek-dl16/releases/latest) — `atk-dl16-<version>-windows-x64.zip`
+and `…-macos-arm64.tar.gz` need no Python (the macOS one includes libusb). Unpack, follow its
+`README-<os>.txt`, run `atk web --open`. The steps below are for running from source.
+
 Everything here was developed and tested on Linux. The code is plain Python on top of libusb
 (`libusb1` package), so it should run on Windows and macOS too, but **this hasn't been tested
 on real hardware** — please report what works. The steps below are the expected setup.

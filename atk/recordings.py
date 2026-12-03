@@ -14,7 +14,7 @@ import numpy as np
 from atk import analysis as A
 from atk.driver import SAMPLE_RATE, NCH
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))          # repository root
+from atk.paths import ROOT                                                    # repository root / bundle folder
 REC_DIR = os.environ.get("ATK_RECORDINGS", os.path.join(ROOT, "data", "recordings"))
 RATE = SAMPLE_RATE
 DEFAULT_NAMES = [f"CH{c + 1:02d}" for c in range(NCH)]

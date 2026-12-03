@@ -1,0 +1,82 @@
+# Release bundles for Linux, Windows and macOS (PyInstaller, no Python needed) plus the Python
+# wheel. Every bundle is smoke-tested on its own OS before it is published.
+#   git tag v1.2.0 && git push origin v1.2.0      → builds and publishes the GitHub release
+#   Actions → release → Run workflow              → builds only (artifacts, no release)
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04        # older glibc: runs on more distributions
+          - os: windows-latest
+          - os: macos-latest        # Apple silicon
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: System packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libusb-1.0-0
+          sudo apt-get install -y libsigrokdecode4 || true      # lets the smoke test run a library decoder
+      - name: System packages (macOS)
+        if: runner.os == 'macOS'
+        run: brew install libusb                                   # bundled into the release
+      - name: Python packages
+        run: pip install -e . pyinstaller
+      - name: Build and smoke-test the bundle
+        run: python packaging/build_release.py --smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.os }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install build && python -m build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [bundle, wheel]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la out
+          notes=packaging/release-notes/${GITHUB_REF_NAME}.md
+          [ -f "$notes" ] || notes=packaging/release-notes/default.md
+          gh release create "$GITHUB_REF_NAME" out/* --title "ATK DL16 Plus tools $GITHUB_REF_NAME" --notes-file "$notes"

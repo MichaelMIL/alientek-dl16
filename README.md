@@ -60,7 +60,15 @@ logic analyzer, plus a browser-based analyzer app built on it.
 | ![Trigger](docs/images/webapp_trigger.png) | ![PWM](docs/images/webapp_pwm.png) |
 | ![Settings with RLE and UART match](docs/images/webapp_settings.png) | ![20 s RLE capture](docs/images/webapp_rle.png) |
 
-## Quick start
+## Download
+
+Ready-to-run bundles for **Linux, Windows and macOS** (no Python needed) and a Python wheel are on
+the [releases page](https://github.com/MichaelMIL/alientek-dl16/releases/latest): unpack, follow
+`README-<os>.txt` (USB permissions / driver), then `atk web --open`. Windows and macOS builds are
+smoke-tested on their OS but not yet with the analyzer — see
+[docs/other-platforms.md](docs/other-platforms.md).
+
+## Quick start (from source)
 
 ```bash
 # 1. environment

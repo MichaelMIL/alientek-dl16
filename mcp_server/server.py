@@ -34,7 +34,8 @@ from contextlib import asynccontextmanager
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # repository root
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from atk.paths import ROOT, FROZEN                                    # repository root / bundle folder
 URL = os.environ.get("ATK_URL", "http://127.0.0.1:8080").rstrip("/")
 AUTOSTART = os.environ.get("ATK_AUTOSTART", "1") != "0"
 KEEP_SERVER = os.environ.get("ATK_KEEP_SERVER", "0") == "1"
@@ -134,9 +135,10 @@ async def api() -> aiohttp.ClientSession:
         port = URL.rsplit(":", 1)[-1].split("/")[0]
         os.makedirs(os.path.join(ROOT, "data"), exist_ok=True)
         logf = open(os.path.join(ROOT, "data", "atk_server.log"), "a")
-        log(f"starting web viewer backend (python -m webapp) on port {port}")
+        log(f"starting web viewer backend on port {port}")
         dev = ["--device", os.environ["ATK_DEVICE"]] if os.environ.get("ATK_DEVICE") else []
-        _server_proc = subprocess.Popen([sys.executable, "-m", "webapp", "--port", port, *dev],
+        cmd = [sys.executable, "web"] if FROZEN else [sys.executable, "-m", "webapp"]   # release bundle: atk web
+        _server_proc = subprocess.Popen([*cmd, "--port", port, *dev],
                                         cwd=ROOT, stdout=logf, stderr=subprocess.STDOUT,
                                         stdin=subprocess.DEVNULL)
     for _ in range(100):
@@ -1569,22 +1571,31 @@ async def clear_captures() -> str:
 # resources
 # ---------------------------------------------------------------------------
 
+def _doc(name: str) -> str:
+    """A file from docs/ (in a pip install without the docs: a pointer to them)."""
+    for base in (ROOT, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))):
+        p = os.path.join(base, "docs", name)
+        if os.path.isfile(p):
+            return open(p, encoding="utf-8").read()
+    return f"docs/{name} is not installed here — https://github.com/MichaelMIL/alientek-dl16/blob/main/docs/{name}"
+
+
 @mcp.resource("atk://docs/protocol", name="protocol", mime_type="text/markdown",
               description="USB protocol reference of the ATK DL16 Plus")
 def protocol_doc() -> str:
-    return open(os.path.join(ROOT, "docs", "protocol.md")).read()
+    return _doc("protocol.md")
 
 
 @mcp.resource("atk://docs/custom-decoders", name="custom-decoders", mime_type="text/markdown",
               description="How to write a custom protocol decoder (libsigrokdecode format) for create_custom_decoder")
 def custom_decoders_doc() -> str:
-    return open(os.path.join(ROOT, "docs", "custom-decoders.md")).read()
+    return _doc("custom-decoders.md")
 
 
 @mcp.resource("atk://docs/hardware", name="hardware", mime_type="text/markdown",
               description="Analyzer specs, pinout and the test-signal setup")
 def hardware_doc() -> str:
-    return open(os.path.join(ROOT, "docs", "hardware.md")).read()
+    return _doc("hardware.md")
 
 
 def main():

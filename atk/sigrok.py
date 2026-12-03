@@ -26,8 +26,8 @@ import numpy as np
 # decoders (CUSTOM_DIR, see docs/custom-decoders.md) come first, then the standard
 # libsigrokdecode set, then ATK-Logic's copy (208 decoders, but modified: other row names and
 # extra "ATK signs" annotations), which adds 96 decoders such as MIPI DSI, SDIO.
-CUSTOM_DIR = os.environ.get("ATK_DECODERS") or os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "decoders")
+from atk.paths import ROOT as _ROOT
+CUSTOM_DIR = os.environ.get("ATK_DECODERS") or os.path.join(_ROOT, "decoders")
 # ATK-Logic's decoder folder: $ATK_LOGIC_DIR/decoders (Windows / macOS: where it is installed)
 VENDOR_DIR = os.path.join(os.environ["ATK_LOGIC_DIR"], "decoders") if os.environ.get("ATK_LOGIC_DIR") \
     else "/opt/apps/atk-logic/decoders"
@@ -258,8 +258,7 @@ def _origin(d: str) -> str:
     return "atk-logic" if os.path.abspath(d) == os.path.abspath(VENDOR_DIR) else "sigrok"
 
 
-LIBIRMP = os.environ.get("ATK_LIBIRMP") or os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib", "libirmp.so")
+LIBIRMP = os.environ.get("ATK_LIBIRMP") or os.path.join(_ROOT, "lib", "libirmp.so")
 
 
 def _preload_irmp() -> bool:

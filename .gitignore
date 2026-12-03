@@ -29,3 +29,6 @@ firmware/esp_protocols/build/
 
 # pip install -e . metadata
 *.egg-info/
+# release builds (packaging/build_release.py)
+dist/
+build/pyinstaller/

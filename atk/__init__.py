@@ -10,4 +10,4 @@ atk — Python library for the ALIENTEK ATK DL16 Plus logic analyzer.
 The web viewer (webapp/) and the MCP server (mcp_server/) are separate packages
 built on this library.
 """
-__version__ = "1.1.0"
+__version__ = "1.2.0"
