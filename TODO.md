@@ -65,3 +65,12 @@ Method for all of these: log what ATK-Logic sends with the LD_PRELOAD shim in
   `ATK.roll()`, web app / MCP "gap-free continuous run" (verified 10 s × 16 ch at 20 MS/s, no loss)
 - [x] **What sleep does** — tested: asleep the analyzer does not capture (0 data frames); the PWM
   configuration survives sleep/wake; captures always wake it first
+
+## Protocol auto-detection (docs/autodetect.md)
+
+- [x] **Pin mode** — UART (baud, format, polarity), LIN, DMX512, MIDI, CAN, 1-Wire, WS2812,
+  IR NEC/RC5/SIRC, DHT11/AM230x, USB PD, Manchester, PWM/clock/servo (`atk/autodetect.py`)
+- [x] **Bus mode** — I²C, SPI (mode, word size, CS), QSPI, I²S/TDM, SWD, JTAG, MDIO, PS/2, Wiegand,
+  UART pairs (`atk/autodetect_bus.py`)
+- [x] Web app (Detect protocols dialog, Auto-detect decoder, channel right-click), MCP
+  `detect_protocols` / `decode(protocol="auto")`; all vendor samples detected

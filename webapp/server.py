@@ -64,6 +64,7 @@ class Store:
         self.max_caps = max_caps
         self.glitch: dict = {}
         self.decode_cache: "collections.OrderedDict[tuple, list]" = collections.OrderedDict()
+        self.detect_cache: "collections.OrderedDict[tuple, dict]" = collections.OrderedDict()
 
     def add(self, t, signals, seq, gap_ms=None, session=None, rate=RATE, enabled=None,
             truncated=False) -> tuple[Cap, list[int]]:
@@ -95,6 +96,7 @@ class Store:
         with self.lock:
             self.caps.clear()
             self.decode_cache.clear()
+            self.detect_cache.clear()
 
     def set_glitch(self, glitch: dict):
         with self.lock:
@@ -102,6 +104,7 @@ class Store:
             for c in self.caps.values():
                 c.set_glitch(glitch)
             self.decode_cache.clear()
+            self.detect_cache.clear()
 
     def decode(self, cap: Cap, decoders: list[dict]) -> list[dict]:
         key = (cap.id, json.dumps(decoders, sort_keys=True))
@@ -115,6 +118,46 @@ class Store:
             while len(self.decode_cache) > 256:
                 self.decode_cache.popitem(last=False)
         return ann
+
+    def autodetect(self, cap: Cap, channels: list[int], start: int = 0, end: int | None = None,
+                   buses: bool = True) -> dict:
+        """atk.autodetect.detect() on a capture, JSON-safe, cached per capture + arguments."""
+        key = (cap.id, json.dumps([channels, start, end, buses]))
+        with self.lock:
+            if key in self.detect_cache:
+                self.detect_cache.move_to_end(key)
+                return self.detect_cache[key]
+        from atk import autodetect
+        r = jsonable(autodetect.detect(cap.signals, cap.rate, channels, start, end, buses=buses))
+        with self.lock:
+            self.detect_cache[key] = r
+            while len(self.detect_cache) > 64:
+                self.detect_cache.popitem(last=False)
+        return r
+
+    def forget(self, cid: int):
+        """Drop cached decoder / detection results of one capture (its signals changed)."""
+        with self.lock:
+            for name in ("decode_cache", "detect_cache"):
+                c = getattr(self, name)
+                setattr(self, name, type(c)((k, v) for k, v in c.items() if k[0] != cid))
+
+
+def jsonable(v):
+    """numpy scalars/arrays → Python, dict keys → str, NaN/inf → None (for json.dumps)."""
+    if isinstance(v, dict):
+        return {str(k): jsonable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple, set)):
+        return [jsonable(x) for x in v]
+    if isinstance(v, np.ndarray):
+        return [jsonable(x) for x in v.tolist()]
+    if isinstance(v, (bool, np.bool_)):
+        return bool(v)
+    if isinstance(v, (int, np.integer)):
+        return int(v)
+    if isinstance(v, (float, np.floating)):
+        return float(v) if np.isfinite(v) else None
+    return v
 
 
 # ---------------------------------------------------------------------------
@@ -600,6 +643,7 @@ class Server:
         r.add_get(r"/api/captures/{id:\d+}/wave", self.h_wave)
         r.add_get(r"/api/captures/{id:\d+}/measure", self.h_measure)
         r.add_post(r"/api/captures/{id:\d+}/decode", self.h_decode)
+        r.add_post(r"/api/captures/{id:\d+}/autodetect", self.h_autodetect)
         r.add_get(r"/api/captures/{id:\d+}/stats", self.h_stats)
         r.add_get(r"/api/captures/{id:\d+}/edges", self.h_edges)
         r.add_get(r"/api/captures/{id:\d+}/find", self.h_find)
@@ -734,6 +778,33 @@ class Server:
         ann = await self.run_blocking(self.store.decode, cap, body.get("decoders", []))
         return web.json_response({"id": cap.id, "ann": ann})
 
+    async def h_autodetect(self, req):
+        """Protocol auto-detection: {channels?: [0-based], start?, end?, buses?: true} → the
+        atk.autodetect.detect() result. Default channels: every channel with edges."""
+        cap = self.store.get(int(req.match_info["id"]))
+        b = (await req.json()) if req.can_read_body else {}
+        try:
+            n = min(s.n for s in cap.signals)
+            chans = b.get("channels")
+            if chans is None:
+                chans = [c for c, s in enumerate(cap.signals) if s.nedges]
+            chans = sorted({int(c) for c in chans})
+            if any(not 0 <= c < D.NCH for c in chans):
+                raise ValueError(f"channels must be 0 … {D.NCH - 1}")
+            start = max(0, int(float(b.get("start") or 0)))
+            end = b.get("end")
+            end = None if end in (None, "") or int(float(end)) >= n else int(float(end))
+            if end is not None and end <= start:
+                raise ValueError("end must be after start")
+            buses = bool(b.get("buses", True))
+        except (ValueError, TypeError, AttributeError) as e:
+            raise web.HTTPBadRequest(text=f"bad request: {e}")
+        if not chans:
+            return web.json_response({"channels": {}, "buses": [], "best": [], "idle": [], "ms": 0.0,
+                                      "analysed": []})
+        r = await self.run_blocking(self.store.autodetect, cap, chans, start, end, buses)
+        return web.json_response({**r, "id": cap.id, "analysed": chans})
+
     async def h_export(self, req):
         b = await req.json()
         fmt = b.get("fmt", "sr")
@@ -809,8 +880,7 @@ class Server:
             if tc not in dst.enabled:
                 dst.enabled = sorted(dst.enabled + [tc])
             dst.set_glitch(self.store.glitch)
-            self.store.decode_cache = type(self.store.decode_cache)(
-                (k, v) for k, v in self.store.decode_cache.items() if k[0] != dst.id)
+        self.store.forget(dst.id)
         self.log(f"capture {dst.id}: CH{tc + 1:02d} ← capture {src.id} CH{fc + 1:02d}")
         self.publish({"type": "reload", "keep": True, "captures": [c.meta() for c in self.store.all()]})
         return web.json_response({"ok": True, "edges": dst.raw[tc].nedges})

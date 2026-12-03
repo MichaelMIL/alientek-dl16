@@ -735,10 +735,77 @@ def run_decoders(signals: list[Signal], rate: float, decoders: list[dict]) -> li
                 if s is not None:
                     out += decode_ws2812(s, rate, str(d.get("order", "GRB")), float(d.get("t0h_max_us", 0.6)),
                                          float(d.get("t1h_min_us", 0.6)), float(d.get("reset_us", 20)), row=name)
+            elif t == "auto":
+                out += _run_auto(signals, rate, d, name)
         except Exception as e:  # a bad decoder config must not kill the request
             out.append({"s": 0, "e": 1, "row": d.get("name", "?"), "text": f"error: {e}",
                         "kind": "err"})
     out.sort(key=lambda a: a["s"])
+    return out
+
+
+def auto_channels(d: dict) -> list[int]:
+    """Channels of an "auto" decoder config: "channels": [2, 5] or "ch": {"0": 2, "1": 5}
+    (0-based), sorted, without duplicates / empty entries."""
+    src = d.get("channels")
+    if src is None:
+        ch = d.get("ch") or {}
+        src = list(ch.values()) if isinstance(ch, dict) else list(ch)
+    out = set()
+    for v in src:
+        if v is None or v == "" or int(v) < 0:
+            continue
+        if int(v) >= NCH:
+            raise ValueError(f"channel index {v} out of range (0 … {NCH - 1})")
+        out.add(int(v))
+    return sorted(out)
+
+
+# role whose channel an auto-detected decoder's rows are drawn under (first one present)
+_ANCHOR_ROLES = ("rx", "tx", "data", "sda", "mosi", "miso", "sd", "swdio", "tdi", "tms", "mdio", "d0")
+
+
+def _run_auto(signals: list[Signal], rate: float, d: dict, name: str) -> list[dict]:
+    """Decoder type "auto": detect the protocol(s) on the given channels (atk.autodetect) and
+    decode with the best candidates. Rows are "<name> · <label>" (+ the inner decoder's own
+    suffix); every annotation carries "ch", the channel it belongs to. Candidates without a
+    decoder (clock, PWM, …) give one ctrl annotation with their label."""
+    from atk import autodetect
+    chans = auto_channels(d)
+    if not chans:
+        raise ValueError("no channels selected for auto-detection")
+    n = min(signals[c].n for c in chans)
+    start = max(0, int(d.get("start") or 0))
+    end = d.get("end")
+    end = n if end in (None, "") else min(n, int(end))
+    r = autodetect.detect(signals, rate, chans, start, None if end >= n else end,
+                          buses=bool(d.get("buses", True)))
+    chname = lambda cs: ", ".join(f"CH{c + 1:02d}" for c in cs)
+    out: list[dict] = []
+    for cand in r.get("best") or []:
+        roles = {k: int(v) for k, v in (cand.get("channels") or {}).items() if v is not None and v != ""}
+        anchor = next((roles[k] for k in _ANCHOR_ROLES if k in roles), min(roles.values(), default=chans[0]))
+        row = f"{name} · {cand.get('label') or cand.get('protocol', '?')}"
+        dec = cand.get("decoder")
+        if not dec:
+            out.append({"s": start, "e": end, "row": row, "text": cand.get("label") or cand.get("protocol", "?"),
+                        "kind": "ctrl", "ch": anchor})
+            continue
+        inner = dict(dec, name=row)
+        if inner.get("type") == "sigrok" and start and not inner.get("start"):
+            inner["start"] = start
+        if inner.get("type") == "sigrok" and end < n and not inner.get("end"):
+            inner["end"] = end
+        ann = run_decoders(signals, rate, [inner])
+        for a in ann:                     # UART rows end in " RX" / " TX": anchor them to that channel
+            suffix = a["row"].rsplit(" ", 1)[-1].lower() if a["row"] != row else ""
+            a["ch"] = roles.get(suffix, anchor)
+        if start or end < n:              # own decoders run over the whole capture: keep the window
+            ann = [a for a in ann if a["e"] > start and a["s"] < end]
+        out += ann
+    if not out:
+        out.append({"s": start, "e": max(start + 1, end), "row": name, "kind": "ctrl", "ch": chans[0],
+                    "text": f"no protocol found on {chname(chans)}"})
     return out
 
 

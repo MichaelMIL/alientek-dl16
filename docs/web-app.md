@@ -2,8 +2,8 @@
 
 A browser-based logic-analyzer front end for the ATK DL16 Plus, built on the
 [Python driver](python-library.md). Single and continuous capture, a waveform viewer with
-measurements, UART/SPI/I²C/CAN/1-Wire/WS2812 decoders, a live serial console, recording to disk and export to
-PulseView.
+measurements, UART/SPI/I²C/CAN/1-Wire/WS2812 decoders, protocol auto-detection, a live serial console,
+recording to disk and export to PulseView.
 
 ![Web app — overview with live console](images/webapp_overview.png)
 
@@ -17,6 +17,7 @@ PulseView.
 * [Hardware trigger](#hardware-trigger)
 * [PWM outputs](#pwm-outputs)
 * [Decoders](#decoders)
+* [Protocol auto-detection](#protocol-auto-detection)
 * [Live console](#live-console)
 * [Continuous capture, triggers and recording](#continuous-capture-triggers-and-recording)
 * [Export](#export)
@@ -64,7 +65,7 @@ Stop the server with Ctrl+C (or `pkill -f 'python3 -m webapp'` if it runs in the
 |------|--------------|
 | **Top bar** | device status, **Connect**, **Capture** (single), **Run/Stop** (continuous), **Rec** (record to disk), the current acquisition (sample rate · samples · length — click to change), live statistics (captures, cycle time, coverage), **Export**, **Recordings**, settings, theme toggle |
 | **Channels** | show/hide, colour picker, rename, and per-capture activity (edge count, or `hi`/`lo` for flat lines). `all` / `active` buttons |
-| **Decoders** | UART / SPI / I²C / CAN / 1-Wire / WS2812 decoders; click one to edit, checkbox to enable |
+| **Decoders** | UART / SPI / I²C / CAN / 1-Wire / WS2812 / sigrok / Auto-detect decoders; click one to edit, checkbox to enable; **detect…** finds the protocols on the capture |
 | **Captures** | history of captures with time, gap since the previous capture, a 16-cell activity strip and a decoded-text preview. **follow** keeps the newest capture on screen |
 | **Viewer** | time ruler, channel rows, decoder rows under their channel, overview strip below |
 | **Bottom panel** | **Console** (live decoded text), **Annotations** (table of every decoded item), **Log** (server events) |
@@ -179,6 +180,48 @@ matches. The **Annotations** tab lists every decoded item with time and value; f
 and click a row to jump there.
 
 ![Annotations table](images/webapp_annotations.png)
+
+---
+
+## Protocol auto-detection
+
+![Detect protocols dialog](images/webapp_autodetect.png)
+
+Don't know what is on a pin, or at which baud rate? **Decoders → detect…** (or right-click a
+channel name in the viewer or the channel list → **Detect protocol on CH0x…**) looks at the
+selected channels of the shown capture and reports what it finds, with the settings:
+
+* **one pin** — UART (baud, data bits, parity, stop bits, polarity), LIN, DMX512, MIDI, CAN
+  (bit rate), 1-Wire, WS2812, IR NEC / RC5 / SIRC, DHT11 / AM230x, USB PD, PWM / clock;
+* **several pins** (with *Look for buses* ticked) — I²C, SPI (with CPOL/CPHA, word size, CS),
+  I²S, SWD, JTAG, MDIO, PS/2, Wiegand, UART pairs — and which line has which role.
+
+Each result is checked by decoding part of the capture; the confidence bar says how well
+that went (green ≥ 90 %: many frames without errors; blue 70–90 %; amber: the timing fits
+but there was little to verify). The table shows the channels with their roles in the
+channel colours, the evidence (frames, errors, bit time …) and a preview of the decoded data.
+**Add decoder** puts a result into the decoder list (an equal decoder already there is just
+enabled), **Add all best** adds every result. Other candidates per channel and bus
+candidates that lost are listed under **Alternatives**; channels without activity under
+*Idle*. The defaults are the visible channels that have edges; **active** / **visible** /
+**none** change the selection. Results are cached per capture.
+
+Protocols without a built-in decoder are added as sigrok decoders (needs libsigrokdecode).
+PWM / clock results decode as frequency and duty cycle (sigrok `pwm`); results without any decoder
+(e.g. generic Manchester) are listed as *label only*.
+
+### Auto-detect decoder
+
+![Auto-detect decoder](images/webapp_autodetect_decoder.png)
+
+**+ add → Auto-detect** (or right-click a channel → **Add Auto-detect decoder on CH0x**) is a
+decoder that detects again on every capture — useful when the signal on a pin changes, or for
+a quick look while probing. Pick one pin (pin mode) or several (bus mode too). Its rows are
+named `<name> · <what was found>` (e.g. `Auto · UART 115200 8N1 RX`) and drawn under the
+channel the result belongs to; with nothing found there is one `no protocol found on CH0x`
+row. While editing, the dialog shows what it currently finds on the shown capture;
+**Make fixed decoder(s)** replaces the Auto-detect decoder with those decoders and their
+fixed settings (faster, and the settings no longer change between captures).
 
 ---
 
@@ -325,6 +368,7 @@ at the triggers of imported files (the vendor's *import project channel to chann
 | double-click | zoom in 4× |
 | click | cursor A (snaps to edges) |
 | Shift + click, right-click | cursor B |
+| right-click a channel name (viewer or channel list) | menu: detect protocol, add an Auto-detect decoder, hide |
 | click / drag in overview | jump |
 
 ---
@@ -361,7 +405,8 @@ All bodies are JSON.
 | `GET /api/captures/{id}/measure` | `ch`, `t` | level, pulse width, period, duty around sample `t` |
 | `GET /api/captures/{id}/stats` | `ch` (comma list, optional) | per-channel statistics (frequency, duty, pulse widths, …) |
 | `GET /api/captures/{id}/edges` | `ch`, `start`, `end`, `limit` | exact edges in a window |
-| `POST /api/captures/{id}/decode` | `{"decoders": [...]}` | annotations (see [python-library.md](python-library.md#decoders)) |
+| `POST /api/captures/{id}/decode` | `{"decoders": [...]}` | annotations (see [python-library.md](python-library.md#decoders)); decoder type `"auto"`: `{"type": "auto", "name": "Auto", "channels": [2]}` |
+| `POST /api/captures/{id}/autodetect` | `{"channels": [0-based], "start", "end", "buses": true}` (all optional; default: channels with edges, whole capture) | protocol detection: `channels` (ranked candidates per channel), `buses`, `best`, `idle`, `ms`, `analysed` — see [python-library.md](python-library.md#protocol-auto-detection-atkautodetect) |
 | `POST /api/export` | `{"fmt": "sr"\|"vcd"\|"csv"\|"bin", "ids": [..] \| "all", "names": [...], "decoders": [...]}` | file download |
 | `GET /api/recordings` | | saved sessions |
 | `POST /api/recordings/load` | `{"name": "20261126-233904"}` | load a session into memory |
@@ -417,5 +462,6 @@ Server → client events (JSON):
 | Log shows `capture failed: device memory overflow` | the capture is too fast for USB and too long for the analyzer's memory — shorten it, lower the rate or record fewer channels |
 | Log shows `capture failed: incomplete capture` | usually USB bandwidth — avoid other busy devices on the same USB controller; the next capture is unaffected |
 | Status pill says **server offline** | the server stopped; the page reconnects automatically when it's back |
+| Don't know the baud rate / protocol | **Decoders → detect…**, or right-click the channel name → *Detect protocol* |
 | Decoder shows nothing | check the channel assignment and baud rate; zoom in — decoded boxes only get labels when wide enough |
 | Thousands of edges, 50 ns glitches, decoded bytes full of errors | no common ground between the analyzer and the target — connect a `G` pin to the target's ground |

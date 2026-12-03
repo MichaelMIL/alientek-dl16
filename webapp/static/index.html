@@ -83,7 +83,7 @@
 
     <section class="panel">
       <div class="panel-h"><span>Decoders</span>
-        <div class="panel-tools"><button class="mini" id="decAdd">+ add</button></div>
+        <div class="panel-tools"><button class="mini" id="decDetect" title="Find out which protocol is on which channel, with its settings">detect…</button><button class="mini" id="decAdd">+ add</button></div>
       </div>
       <div id="decList" class="declist"></div>
     </section>
@@ -306,7 +306,7 @@
     <h3 id="decTitle">Add decoder</h3>
     <div class="grid2">
       <label>Protocol
-        <select id="decType"><option value="uart">UART</option><option value="spi">SPI</option><option value="i2c">I²C</option><option value="can">CAN</option><option value="onewire">1-Wire</option><option value="ws2812">WS2812</option><option value="sigrok">sigrok decoder (SWD, USB PD, Modbus, DHT11, …)</option></select></label>
+        <select id="decType"><option value="uart">UART</option><option value="spi">SPI</option><option value="i2c">I²C</option><option value="can">CAN</option><option value="onewire">1-Wire</option><option value="ws2812">WS2812</option><option value="auto">Auto-detect (finds protocol + settings per capture)</option><option value="sigrok">sigrok decoder (SWD, USB PD, Modbus, DHT11, …)</option></select></label>
       <label>Name <input id="decName" placeholder="UART"></label>
     </div>
     <div id="decFields" class="grid2"></div>
@@ -331,6 +331,26 @@
   </form>
 </dialog>
 
+<!-- Protocol auto-detection -->
+<dialog id="dlgDetect" class="dlg dlg-detect">
+  <form method="dialog">
+    <div class="det-top"><h3>Detect protocols</h3><span class="muted small" id="detCap"></span></div>
+    <div class="fieldlbl">Channels
+      <span class="det-sel"><button type="button" class="mini" data-detsel="active" title="channels with edges in this capture">active</button><button type="button" class="mini" data-detsel="visible">visible</button><button type="button" class="mini" data-detsel="none">none</button></span></div>
+    <div id="detChips" class="chips"></div>
+    <div class="det-bar">
+      <label class="chk"><input type="checkbox" id="detBuses" checked> Look for buses across the channels (I²C, SPI, SWD …)</label>
+      <span class="sp"></span>
+      <button type="button" class="primary" id="detRun">Detect</button>
+    </div>
+    <div id="detOut" class="detout"></div>
+    <div class="dlg-actions"><span class="muted small" id="detMs"></span><span class="sp"></span>
+      <button type="button" id="detAddAll" title="add a decoder for every result in the list above">Add all best</button>
+      <button value="ok" class="ghost">Close</button></div>
+  </form>
+</dialog>
+
+<div class="menu-pop ctxmenu" id="ctxMenu" hidden></div>
 <div class="toasts" id="toasts"></div>
 <script src="/static/app.js"></script>
 </body>

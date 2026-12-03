@@ -9,6 +9,7 @@ are separate packages built on top of it.
 | [`atk/protocol.py`](../atk/protocol.py) | The protocol constants: every command payload (verbatim from vendor traces) and response parsers. |
 | [`atk/driver.py`](../atk/driver.py) | Talks to the analyzer: power-up init, boot, capture, re-arm. One `libusb1` handle, async streaming. |
 | [`atk/analysis.py`](../atk/analysis.py) | Works on captured data: edge lists, waveform summaries, measurements, UART/SPI/I²C/CAN/1-Wire/WS2812 decoders, `.sr` / `.vcd` / `.csv` export. No USB dependency. |
+| [`atk/autodetect.py`](../atk/autodetect.py), [`atk/autodetect_bus.py`](../atk/autodetect_bus.py) | [Protocol auto-detection](#protocol-auto-detection-atkautodetect): what is on a pin (UART baud/format, CAN bit rate, 1-Wire, WS2812, IR, …) and which channels form a bus (I²C, SPI, SWD, …), with the settings as a ready decoder config. |
 | [`atk/recordings.py`](../atk/recordings.py) | Capture container and the on-disk recording format. |
 | [`atk/record.py`](../atk/record.py) | The [headless recorder](#atkrecord--headless-recorder) CLI. |
 
@@ -246,6 +247,11 @@ A.run_decoders(sigs, 20e6, [
 ])
 ```
 
+Two more types: `"sigrok"` ([sigrok decoders](#sigrok-decoders-atksigrok)) and `"auto"`
+([auto-detection](#protocol-auto-detection-atkautodetect)) —
+`{"type": "auto", "name": "Auto", "channels": [2, 5]}` detects the protocol(s) on those
+channels and decodes with what it finds, in rows `"Auto · <label>"` (`"Auto · UART 115200 8N1 RX"`).
+
 [`tests/test_decoders.py`](../tests/test_decoders.py) (`python3 tests/test_decoders.py`, also
 runs under pytest) checks the decoders on synthetic signals: CAN standard / extended / RTR frames
 with stuffing, DLC > 8, an independently computed CRC, a corrupted CRC, a missing ACK, a stuff
@@ -423,6 +429,64 @@ sample by sample (`wait()` without conditions, e.g. WS281x) are slower still. Bi
 hidden unless `bits=True`. Verified on the vendor captures: UART and CAN match our decoders;
 Modbus (38 CRCs correct), 24xx EEPROM, SPI flash, DHT11, USB PD and SWD decode
 (`tests/test_sigrok.py`).
+
+## Protocol auto-detection (`atk.autodetect`)
+
+Finds out which protocol is on which channel and with which settings, from the timing of the
+edges, and checks each guess by decoding part of the capture with our own decoders (error-free
+frames = confidence; protocol tables, candidate format, results and limits in
+[autodetect.md](autodetect.md)). Single pins (`atk/autodetect.py`): UART (baud, data bits, parity, stop
+bits, polarity), LIN, DMX512, MIDI, CAN (bit rate), 1-Wire, WS2812, IR NEC / RC5 / SIRC,
+AM230x / DHT11, USB PD, generic Manchester, PWM / clock. Several channels
+(`atk/autodetect_bus.py`): I²C, SPI (CPOL/CPHA, word size, CS), dual/quad SPI, I²S / TDM, SWD,
+JTAG, MDIO, PS/2, Wiegand, UART pairs, with the role of each channel. Channels are 0-based.
+
+```python
+from atk import analysis as A, atkdl, autodetect
+
+f = atkdl.read_atkdl("data/vendor_samples/uart_tx_115200.atkdl")
+r = autodetect.detect(f.signals, f.rate)               # all channels; channels=[…], start=, end= to narrow
+for c in r["best"]:
+    print(c["label"], c["channels"], f'{c["confidence"]:.0%}', c["evidence"])
+# UART 115200 8N1 {'rx': 0} 98% 56 frames, 0 framing/parity errors; bit 8.68 µs (measured 115200 baud)
+
+ann = A.run_decoders(f.signals, f.rate, [c["decoder"] for c in r["best"] if c["decoder"]])
+```
+
+`detect(signals, rate, channels=None, start=0, end=None, buses=True, min_confidence=0.5)` returns
+
+| key | |
+|-----|--|
+| `channels` | `{ch: [candidate, …]}` — every analysed channel, ranked (may be empty) |
+| `buses` | bus candidates (only with `buses=True` and more than one channel) |
+| `best` | non-overlapping choice: buses with confidence ≥ 0.7 claim their channels, then the best single-pin result for each remaining channel |
+| `idle` | channels without (enough) activity |
+| `ms` | time taken |
+
+A **candidate**:
+
+```python
+{"protocol": "uart", "label": "UART 115200 8N1", "confidence": 0.98,
+ "channels": {"rx": 0},                                # role → channel
+ "params": {"baud": 115200, "data_bits": 8, "parity": "none", "stop_bits": 1, "invert": False},
+ "decoder": {"type": "uart", "name": "UART", "ch": {"rx": 0}, "baud": 115200, ...},   # or None
+ "evidence": "56 frames, 0 framing/parity errors; bit 8.68 µs (measured 115200 baud)",
+ "preview": "ALIENTEKALIENTEK…"}
+```
+
+`decoder` is a config `run_decoders()` accepts as is — an own decoder where there is one,
+otherwise a `"sigrok"` config (LIN, DMX512, MIDI, IR, DHT11, USB PD, PWM, I²S, SWD, JTAG, MDIO, PS/2,
+Wiegand). Confidence ≥ 0.9: decoded cleanly with many frames; 0.7–0.9: a few errors or few
+frames; 0.5–0.7: the timing fits but there was little to verify. Noise, single edges and plain
+clocks are never reported as a protocol (a clock is `clock` / `pwm`); `decoder` is `None` where there
+is nothing to decode with (generic Manchester).
+`detect_channel(sig, rate, ch)` ranks the candidates of one pin; `profile(sig, rate)` returns
+the timing features it works from (edges, idle level, pulse widths, periodicity, bursts).
+Detection looks at no more than ~200 k edges per channel and never runs the slow sigrok route.
+
+The web app's **Detect protocols…** dialog and Auto-detect decoder
+([web-app.md](web-app.md#protocol-auto-detection)) and the MCP tool `detect_protocols`
+([mcp-server.md](mcp-server.md)) are built on this.
 
 ## Per-sample CSV and channel copy
 

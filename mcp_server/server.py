@@ -2,7 +2,7 @@
 mcp_server — MCP server for controlling the ATK DL16 Plus logic analyzer.
 
 Lets an AI assistant (Claude Code, Claude Desktop, any MCP client) capture signals,
-measure them, decode UART / SPI / I²C, watch a serial line, wait for activity, export
+measure them, detect and decode protocols, watch a serial line, wait for activity, export
 files and manage recordings.
 
 It drives the analyzer through the web viewer's backend (webapp/server.py) over HTTP, so
@@ -64,7 +64,8 @@ Facts:
 - Captures are shared with the web UI (same server); capture_id defaults to the newest.
 
 Typical flow: capture() → look at the activity summary → channel_stats() / read_waveform()
-for details → decode() for protocols, or uart_monitor() to read a serial line over time.
+for details → detect_protocols() when the protocol or its settings are unknown → decode() for
+protocols, or uart_monitor() to read a serial line over time.
 wait_for_activity() catches an event (hardware trigger for one channel). Times in arguments are milliseconds from
 the start of the capture."""
 
@@ -872,7 +873,7 @@ async def channel_stats(capture_id: int | None = None, channels: list[int] | Non
 
 
 @mcp.tool()
-async def decode(protocol: Literal["uart", "spi", "i2c", "can", "onewire", "ws2812"], capture_id: int | None = None,
+async def decode(protocol: Literal["uart", "spi", "i2c", "can", "onewire", "ws2812", "auto"], capture_id: int | None = None,
                  rx: int | None = None, tx: int | None = None, baud: int = 115200, data_bits: int = 8,
                  parity: Literal["none", "even", "odd"] = "none", stop_bits: float = 1, invert: bool = False,
                  clk: int | None = None, mosi: int | None = None, miso: int | None = None, cs: int | None = None,
@@ -881,20 +882,33 @@ async def decode(protocol: Literal["uart", "spi", "i2c", "can", "onewire", "ws28
                  line: int | None = None, bitrate: int = 500_000, sample_point: float = 0.75,
                  overdrive: bool = False, order: str = "GRB",
                  fmt: Literal["ascii", "hex", "dec", "bin"] | None = None, detail: bool = False,
-                 all_captures: bool = False) -> str:
+                 all_captures: bool = False, channels: list[int] | None = None) -> str:
     """Decode a protocol. UART: rx and/or tx channel, baud, data_bits, parity, stop_bits,
     invert (idle-low). SPI: clk, mosi, miso, cs (optional), cpol, cpha, bits. I2C: scl, sda.
     CAN (classic 2.0A/B, logic level CAN_RX): line, bitrate, sample_point (0-1) — ID, DLC,
     data, CRC check, ACK. 1-Wire: line, overdrive — RESET/PRESENCE, ROM command, bytes.
     WS2812 / NeoPixel: line, order (GRB, RGB, GRBW …) — #RRGGBB per LED, RESET between frames.
+    auto: detect the protocol(s) on `channels` (default: the channels with activity) and decode
+    with what was found (see detect_protocols) — the settings are found again for every capture.
     Channels are 1-16. Returns decoded text (UART) or transactions; detail=True lists every
     item with its time. all_captures=True decodes every capture in memory in order."""
-    dec = decoder_config(protocol, rx, tx, baud, data_bits, parity, stop_bits, invert, clk, mosi, miso,
-                         cs, cpol, cpha, bits, scl, sda, fmt, line, bitrate, sample_point, overdrive, order)
+    if protocol == "auto":
+        dec = None if not channels else {"type": "auto", "name": "Auto", "channels": [ch_ok(c) for c in channels]}
+    else:
+        dec = decoder_config(protocol, rx, tx, baud, data_bits, parity, stop_bits, invert, clk, mosi, miso,
+                             cs, cpol, cpha, bits, scl, sda, fmt, line, bitrate, sample_point, overdrive, order)
     metas = await captures() if all_captures else [await resolve_capture(capture_id)]
     out = []
     for meta in metas:
-        r = await post(f"/api/captures/{meta['id']}/decode", {"decoders": [dec]})
+        if protocol == "auto" and dec is None:
+            act = [c for c, e in enumerate(meta.get("edges") or []) if e]
+            if not act:
+                out.append(f"── capture id {meta['id']} at {wall(meta['t'])}: no activity on any channel")
+                continue
+            r = await post(f"/api/captures/{meta['id']}/decode",
+                           {"decoders": [{"type": "auto", "name": "Auto", "channels": act}]})
+        else:
+            r = await post(f"/api/captures/{meta['id']}/decode", {"decoders": [dec]})
         ann = r["ann"]
         head = f"── capture id {meta['id']} at {wall(meta['t'])}: {len(ann)} items"
         if not ann:
@@ -909,6 +923,21 @@ async def decode(protocol: Literal["uart", "spi", "i2c", "can", "onewire", "ws28
                            + (f" 0x{v:02X}" if v is not None else "") + (f"  ({a['err']})" if a.get("err") else ""))
             if len(ann) > 1000:
                 out.append(f"  … {len(ann) - 1000} more")
+        elif protocol == "auto":                         # rows "Auto · <found protocol> …"
+            byrow: dict[str, list[dict]] = {}
+            for a in ann:
+                byrow.setdefault(a["row"], []).append(a)
+            for row, items in byrow.items():
+                data = [a for a in items if a["kind"] == "data"]
+                ascii_ = data and sum(len(a["text"]) == 1 for a in data) * 2 >= len(data)   # fmt ascii, not hex
+                if " · UART" in row and row.endswith((" RX", " TX")) and ascii_:
+                    txt = next(iter(uart_text(items).values()), "")
+                    txt = txt if len(txt) <= 3000 else txt[:3000] + f" … ({len(txt) - 3000} more chars)"
+                    out.append(f"  {row}:")
+                    out += ["    " + l for l in txt.rstrip("\n").split("\n")]
+                else:
+                    txt = " ".join(a["text"] for a in items)
+                    out.append(f"  {row}: {txt[:4000]}" + (" …" if len(txt) > 4000 else ""))
         elif protocol == "uart" and (fmt or "ascii") == "ascii":
             for row, text in uart_text(ann).items():
                 out.append(f"  {row} (first byte at {ann[0]['s'] / rate_of(meta) * 1e3:.3f} ms):")
@@ -941,6 +970,99 @@ async def decode(protocol: Literal["uart", "spi", "i2c", "can", "onewire", "ws28
             for row, items in byrow.items():
                 txt = " ".join(items)
                 out.append(f"  {row}: {txt[:4000]}" + (" …" if len(txt) > 4000 else ""))
+    return "\n".join(out)
+
+
+# argument names of decode() for the roles of the own decoders
+_DECODE_ARGS = {"uart": {"rx": "rx", "tx": "tx"}, "spi": {"clk": "clk", "mosi": "mosi", "miso": "miso", "cs": "cs"},
+                "i2c": {"scl": "scl", "sda": "sda"}, "can": {"rx": "line"}, "onewire": {"data": "line"},
+                "ws2812": {"data": "line"}}
+_DECODE_PARAMS = {"uart": ("baud", "data_bits", "parity", "stop_bits", "invert"), "spi": ("cpol", "cpha", "bits"),
+                  "can": ("bitrate", "sample_point"), "onewire": ("overdrive",), "ws2812": ("order",)}
+
+
+def decoder_call(dec: dict | None) -> str | None:
+    """The decode() / sigrok_decode() call (1-based channels) that runs a detected decoder."""
+    if not dec:
+        return None
+    t = dec.get("type")
+    chans = {k: int(v) + 1 for k, v in (dec.get("ch") or {}).items() if v not in (None, "", -1)}
+    if t in _DECODE_ARGS:
+        args = [f'protocol="{t}"'] + [f"{_DECODE_ARGS[t][k]}={v}" for k, v in chans.items() if k in _DECODE_ARGS[t]]
+        args += [f"{k}={dec[k]!r}" for k in _DECODE_PARAMS.get(t, ()) if k in dec]
+        return f"decode({', '.join(args)})"
+    if t == "sigrok":
+        ids = dec.get("ids") or []
+        ids = [v for _, v in sorted(ids.items(), key=lambda kv: int(kv[0]))] if isinstance(ids, dict) else list(ids)
+        opts = {k: str(v) for k, v in (dec.get("options") or {}).items()}
+        return (f"sigrok_decode(decoders={json.dumps([i for i in ids if i])}, channels={json.dumps(chans)}"
+                + (f", options={json.dumps(opts)}" if opts else "") + ")")
+    return None
+
+
+def candidate_text(c: dict, indent: str = "  ") -> list[str]:
+    roles = ", ".join(f"{k} CH{int(v) + 1:02d}" for k, v in (c.get("channels") or {}).items())
+    lines = [f"{indent}{c.get('label') or c.get('protocol')} — {roles} — confidence {c.get('confidence', 0) * 100:.0f} %"]
+    if c.get("evidence"):
+        lines.append(f"{indent}    evidence: {c['evidence']}")
+    if c.get("preview"):
+        lines.append(f"{indent}    preview: {c['preview']!r}")
+    return lines
+
+
+@mcp.tool()
+async def detect_protocols(channels: list[int] | None = None, capture_id: int | None = None,
+                           start_ms: float = 0, end_ms: float | None = None, buses: bool = True) -> str:
+    """Find out which protocol is on which channel, with its settings, without knowing them:
+    single pins (UART baud/format/polarity, LIN, DMX512, MIDI, CAN bitrate, 1-Wire, WS2812, IR
+    NEC/RC5/SIRC, DHT11/AM230x, USB PD, PWM/clock) and, with several channels, buses and the
+    role of each line (I²C, SPI with CPOL/CPHA, I²S, SWD, JTAG, MDIO, PS/2, Wiegand, UART pairs).
+    channels: 1-16 (default: every channel with activity); start_ms/end_ms limit the window.
+    Results are verified by decoding; for each one the matching decode() / sigrok_decode() call
+    is printed. decode(protocol="auto", channels=[…]) detects and decodes in one step. In the web
+    UI the same is "Detect protocols…" (Decoders panel) or an Auto-detect decoder."""
+    meta = await resolve_capture(capture_id)
+    rate = rate_of(meta)
+    body: dict = {"buses": buses, "start": int(start_ms * rate / 1e3)}
+    if channels:
+        body["channels"] = [ch_ok(c) for c in channels]
+    if end_ms is not None:
+        body["end"] = int(end_ms * rate / 1e3)
+    r = await post(f"/api/captures/{meta['id']}/autodetect", body)
+    chn = lambda cs: ", ".join(f"CH{int(c) + 1:02d}" for c in cs)
+    analysed = r.get("analysed") or []
+    if not analysed:
+        return f"Capture id {meta['id']}: no channel with activity — nothing to detect."
+    out = [f"Capture id {meta['id']} at {wall(meta['t'])} — analysed {chn(analysed)} in {r.get('ms', 0):.0f} ms"]
+    best = r.get("best") or []
+    if best:
+        out.append("Found:")
+        for c in best:
+            out += candidate_text(c)
+            call = decoder_call(c.get("decoder"))
+            if call:
+                out.append(f"      → {call}")
+            if c.get("decoder"):
+                out.append(f"      web-UI decoder config (0-based channels): {json.dumps(c['decoder'])}")
+    else:
+        out.append("No protocol recognised.")
+    used = {(c.get("protocol"), json.dumps(c.get("channels"), sort_keys=True)) for c in best}
+    alts = []
+    for k, cands in sorted((r.get("channels") or {}).items(), key=lambda kv: int(kv[0])):
+        rest = [c for c in cands if (c.get("protocol"), json.dumps(c.get("channels"), sort_keys=True)) not in used]
+        if rest:
+            alts.append(f"  CH{int(k) + 1:02d}: " + "; ".join(
+                f"{c.get('label')} ({c.get('confidence', 0) * 100:.0f} %)" for c in rest[:4]))
+    brest = [c for c in r.get("buses") or [] if (c.get("protocol"), json.dumps(c.get("channels"), sort_keys=True)) not in used]
+    if alts or brest:
+        out.append("Alternatives:")
+        out += alts
+        for c in brest[:6]:
+            out += candidate_text(c)
+    claimed = {int(v) for c in best for v in (c.get("channels") or {}).values()}
+    idle = [c for c in r.get("idle") or [] if int(c) not in claimed]
+    if idle:
+        out.append(f"Idle / too little activity: {chn(idle)}")
     return "\n".join(out)
 
 

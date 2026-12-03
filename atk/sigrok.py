@@ -114,6 +114,29 @@ def _where(pid: str) -> tuple[str, str]:
     raise ModuleNotFoundError(f"no sigrok decoder {pid!r}")
 
 
+def _load_common():
+    """The decoders' shared "common" package, from the folder whose helpers are the newest: the
+    vendor's srdhelper has bitpack_lsb/msb and the enum helpers that its decoders (ir_sirc, …)
+    import; the standard decoders work with it too."""
+    if "common" in sys.modules:
+        return
+    import importlib.util
+    best = None
+    for d in _dirs():
+        m = os.path.join(d, "common", "srdhelper", "mod.py")
+        if os.path.isfile(m):
+            score = open(m, encoding="utf-8", errors="replace").read().count("\ndef ")
+            if best is None or score > best[0]:
+                best = (score, d)
+    if best:
+        p = os.path.join(best[1], "common")
+        spec = importlib.util.spec_from_file_location("common", os.path.join(p, "__init__.py"),
+                                                      submodule_search_locations=[p])
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["common"] = mod
+        spec.loader.exec_module(mod)
+
+
 def _load(pid: str):
     d, folder = _where(pid)
     real = sys.modules.get("sigrokdecode")
@@ -128,6 +151,7 @@ def _load(pid: str):
     import importlib.util
     if d not in sys.path:
         sys.path.append(d)
+    _load_common()
     spec = importlib.util.spec_from_file_location(
         f"{key}_pkg", os.path.join(d, folder, "__init__.py"),
         submodule_search_locations=[os.path.join(d, folder)])

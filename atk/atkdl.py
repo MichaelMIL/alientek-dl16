@@ -142,6 +142,9 @@ def read_atkdl(src) -> AtkdlFile:
     if not have:
         raise ValueError("no sample data in the file")
     n = min(have)
+    depth = session.get("SamplingDepth", "")
+    if depth.isdigit() and 0 < int(depth) < n:          # blocks run past the depth with junk
+        n = int(depth)                                   # (toggling every sample at the end)
     empty = A.Signal(0, np.zeros(0, np.int32), n)
     with_data = [c for c, s in enumerate(sigs) if s]
     enabled = [c["id"] for c in chset if c.get("enable")] or with_data

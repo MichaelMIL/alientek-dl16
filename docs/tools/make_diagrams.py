@@ -89,7 +89,7 @@ def architecture():
                                                  "no vendor software needed"], RED)
     s.box(365, 420, 290, 110, "ATK-Logic (vendor app)", ["not needed — only an optional", "fallback in init(allow_atk=True)",
                                                           ""], MUTED)
-    s.box(30, 420, 270, 110, "mcp_server/", ["MCP server for AI assistants", "31 tools · stdio transport",
+    s.box(30, 420, 270, 110, "mcp_server/", ["MCP server for AI assistants", "32 tools · stdio transport",
                                               "auto-starts the webapp backend"], RED)
     s.path("M300,470 C 335,470 335,190 362,190", arrow=True)
     s.text(322, 330, "HTTP", size=10, color=MUTED, anchor="middle")

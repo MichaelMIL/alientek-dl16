@@ -60,8 +60,8 @@ function load(k, d) { try { const v = localStorage.getItem("atk." + k); return v
 const PALETTE = ["#ff5d6c", "#ff8b3e", "#f5c84b", "#7bd862", "#3ccf91", "#22c3e6", "#4f8cff", "#8b7bff",
   "#c77dff", "#ff7ac6", "#e0a37a", "#b5d33d", "#4fd1c5", "#6fa8ff", "#b197fc", "#a0aec0"];
 const ACCENTS = ["#4f8cff", "#3ccf91", "#22c3e6", "#8b7bff", "#ff7ac6", "#ff8b3e", "#f5c84b", "#ff5d6c"];
-const DEC_COLORS = { uart: "#3ccf91", spi: "#f5b84b", i2c: "#b197fc", can: "#ff8b3e", onewire: "#22c3e6", ws2812: "#ff7ac6", sigrok: "#8fa3b8" };
-const DEC_LABEL = { onewire: "1-Wire", sigrok: "sigrok" };
+const DEC_COLORS = { uart: "#3ccf91", spi: "#f5b84b", i2c: "#b197fc", can: "#ff8b3e", onewire: "#22c3e6", ws2812: "#ff7ac6", sigrok: "#8fa3b8", auto: "#4fd1c5" };
+const DEC_LABEL = { onewire: "1-Wire", sigrok: "sigrok", auto: "Auto" };
 const decLabel = (t) => DEC_LABEL[t] || t.toUpperCase();
 const NCH = 16;
 
@@ -280,7 +280,7 @@ function renderChannels() {
 $("#chAll").onclick = () => { UI.hidden.fill(false); saveUI("hidden"); renderChannels(); relayout(); };
 $("#chActive").onclick = () => {
   if (!S.cap) return;
-  const anyDec = new Set(enabledDecoders().flatMap((d) => Object.values(d.ch).filter(validCh).map(Number)));
+  const anyDec = new Set(enabledDecoders().flatMap((d) => decChans(d)));
   for (let c = 0; c < NCH; c++) UI.hidden[c] = !(S.cap.edges[c] > 0 || anyDec.has(c));
   saveUI("hidden"); renderChannels(); relayout();
 };
@@ -291,6 +291,9 @@ $("#chActive").onclick = () => {
 const validCh = (v) => v !== "" && v != null && +v >= 0 && +v < NCH;
 const enabledDecoders = () => UI.decoders.filter((d) => d.enabled);
 const decColor = (d) => d.color || DEC_COLORS[d.type] || "#888";
+// channels a decoder uses (0-based numbers); an Auto-detect decoder keeps them in d.channels
+const decChans = (d) => (d.type === "auto" ? d.channels || [] : Object.values(d.ch || {})).filter(validCh).map(Number);
+const chTag = (c) => `CH${pad(+c + 1)}`;
 function fillCopyChannel() {
   const caps = S.caps.filter((c) => c.id !== S.capId && (!S.cap || c.rate === S.cap.rate));
   $("#cpFromCap").innerHTML = "";
@@ -340,9 +343,20 @@ function decoderRows(d) {
     return Object.keys(S.annByRow).filter((r) => r.startsWith(d.name + " · ") || r === d.name)
       .map((r) => ({ row: r, anchor: anchor == null ? 0 : +anchor, dec: d }));
   }
+  if (d.type === "auto") {              // "<name> · <found protocol> …": each annotation knows its channel
+    const first = decChans(d)[0] ?? 0;
+    return Object.keys(S.annByRow).filter((r) => r.startsWith(d.name + " · ") || r === d.name)
+      .map((r) => ({ row: r, label: autoRowLabel(d, r), anchor: S.annByRow[r][0]?.ch ?? first, dec: d }));
+  }
   const one = { can: "rx", onewire: "data", ws2812: "data" }[d.type];
   if (one) return validCh(d.ch[one]) ? [{ row: d.name, anchor: +d.ch[one], dec: d }] : [];
   return [];
+}
+// short gutter label of an Auto-detect row: "Auto · SPI mode 3, 8 bit, … MOSI" → "SPI mode 3 MOSI"
+function autoRowLabel(d, r) {
+  if (r === d.name) return r;
+  const lab = r.slice(d.name.length + 3), m = lab.match(/ (RX|TX|MOSI|MISO)$/);
+  return (m ? lab.slice(0, -m[0].length) : lab).split(",")[0] + (m ? " " + m[1] : "");
 }
 function decDesc(d) {
   const n = (r) => validCh(d.ch[r]) ? UI.names[+d.ch[r]] : "—";
@@ -353,6 +367,11 @@ function decDesc(d) {
   if (d.type === "can") return `${n("rx")} · ${d.bitrate / 1000} kbit/s`;
   if (d.type === "onewire") return `${n("data")}${d.overdrive ? " · overdrive" : ""}`;
   if (d.type === "ws2812") return `${n("data")} · ${d.order}`;
+  if (d.type === "auto") {
+    const found = [...new Set(Object.keys(S.annByRow).filter((r) => r.startsWith(d.name + " · ")).map((r) => r.slice(d.name.length + 3).split(" · ")[0].replace(/ (RX|TX|MOSI|MISO)$/, "")))];
+    const chs = decChans(d).map((c) => UI.names[c]).join(", ") || "—";
+    return `${chs} · ${found.length ? found.join(", ") : S.annByRow[d.name] ? "nothing found" : "detects on every capture"}`;
+  }
   return "";
 }
 function renderDecoders() {
@@ -443,6 +462,7 @@ function buildDecFields(type, d) {
   const box = $("#decFields");
   box.innerHTML = "";
   if (type === "sigrok") { buildSigrokFields(d); return; }
+  if (type === "auto") { buildAutoFields(d); return; }
   for (const [path, label, kind, def] of DEC_FIELDS[type]) {
     const cur = d ? getPath(d, path) : undefined;
     let input;
@@ -489,6 +509,10 @@ $("#dlgDecoder").addEventListener("close", () => {
     for (let i = 2; taken.has(name); i++) name = name.replace(/ \d+$/, "") + " " + i;
     d.name = name;
     if (type === "sigrok") { d.ids = {}; d.ch = {}; d.options = {}; }   // rebuilt from the form
+    if (type === "auto") {
+      d.ch = {}; d.channels = $$("#decFields input[data-chan]:checked").map((i) => +i.dataset.chan);
+      if (!d.channels.length) { toast("Auto-detect: select at least one channel", "warn"); editing = null; return; }
+    }
     for (const inp of $$("#decFields [data-path]")) {
       const k = inp.dataset.kind;
       let val = k === "bool" ? inp.checked : inp.value;
@@ -502,6 +526,198 @@ $("#dlgDecoder").addEventListener("close", () => {
     decodersChanged();
   }
   editing = null;
+});
+
+// ---------------------------------------------------------------------------
+// protocol auto-detection (POST /api/captures/{id}/autodetect → atk.autodetect.detect)
+// ---------------------------------------------------------------------------
+async function detectApi(channels, buses = true) {
+  if (!S.capId) throw new Error("no capture");
+  const t0 = performance.now();
+  const r = await post(`/api/captures/${S.capId}/autodetect`, { channels, buses });
+  r.rtt = performance.now() - t0;
+  return r;
+}
+const activeChans = () => S.cap ? [...Array(NCH).keys()].filter((c) => S.cap.edges[c] > 0) : [];
+function uniqueDecName(name, except = null) {
+  const taken = new Set(UI.decoders.filter((x) => x !== except).map((x) => x.name));
+  for (let i = 2; taken.has(name); i++) name = name.replace(/ \d+$/, "") + " " + i;
+  return name;
+}
+// add detected decoder configs (an equal existing one is just enabled); returns the number added
+function addDetected(cands, replace = null) {
+  let added = 0, same = 0;
+  if (replace) UI.decoders = UI.decoders.filter((x) => x !== replace);
+  for (const c of cands) {
+    if (!c.decoder) continue;
+    const dec = JSON.parse(JSON.stringify(c.decoder));
+    const eq = UI.decoders.find((x) => x.type === dec.type && JSON.stringify(x.ch) === JSON.stringify(dec.ch)
+      && JSON.stringify(x.ids || null) === JSON.stringify(dec.ids || null));
+    if (eq) { eq.enabled = true; same++; continue; }
+    UI.decoders.push({ id: "d" + Date.now().toString(36) + added, enabled: true, ...dec,
+      name: uniqueDecName(dec.name || decLabel(dec.type)) });
+    added++;
+  }
+  decodersChanged();
+  toast(added ? `${added} decoder${added > 1 ? "s" : ""} added${same ? `, ${same} already there` : ""}` : same ? "already in the decoder list — enabled" : "nothing to add", added || same ? "ok" : "warn");
+  return added;
+}
+// channel multi-select: checkbox chips CH01 … CH16 in the channel colours
+function chanChips(selected, onchange) {
+  const box = el("div", { class: "chips" });
+  for (let c = 0; c < NCH; c++) {
+    const n = S.cap ? S.cap.edges[c] : null;
+    box.append(el("label", { class: "chip" + (n ? " act" : ""), title: `${UI.names[c]}${n != null ? ` — ${n} edges` : ""}`, style: `--chc:${UI.colors[c]}` },
+      el("input", { type: "checkbox", "data-chan": c, checked: selected.has(c), onchange }),
+      el("i"), chTag(c)));
+  }
+  return box;
+}
+const chipValues = (box) => $$("input[data-chan]:checked", box).map((i) => +i.dataset.chan);
+function roleChips(cand) {
+  return el("span", { class: "roles" }, ...Object.entries(cand.channels || {}).map(([role, c]) =>
+    el("span", { class: "role", style: `--chc:${UI.colors[+c]}`, title: UI.names[+c] }, el("i"), el("small", {}, role), chTag(c))));
+}
+function confBar(v) {
+  const p = Math.round((v || 0) * 100);
+  return el("span", { class: "conf " + (v >= 0.9 ? "hi" : v >= 0.7 ? "mid" : "lo"), title: `confidence ${p} %` },
+    el("span", { class: "bar" }, el("i", { style: `width:${p}%` })), `${p} %`);
+}
+function candRow(c, onAdd) {
+  return el("div", { class: "detrow" },
+    el("div", { class: "proto" }, el("span", { class: "tag", style: `background:${DEC_COLORS[c.decoder?.type] || "var(--faint)"}` }, (c.protocol || "?").toUpperCase()),
+      el("b", {}, c.label || c.protocol)),
+    roleChips(c),
+    confBar(c.confidence),
+    el("div", { class: "ev" }, c.evidence ? el("div", {}, c.evidence) : null,
+      c.preview ? el("code", { class: "pv" }, c.preview) : null),
+    onAdd ? (c.decoder ? el("button", { type: "button", class: "mini", onclick: (e) => { onAdd([c]); e.target.textContent = "added"; e.target.disabled = true; } }, "Add decoder")
+                       : el("span", { class: "muted small", title: "no decoder for this result" }, "label only")) : null);
+}
+
+// --- "Detect protocols…" dialog ---
+let DET = null;                                   // last result shown in the dialog
+function openDetect(chans) {
+  if (!S.cap) return toast("no capture — capture or open one first", "warn");
+  let sel = chans || activeChans().filter((c) => !UI.hidden[c]);
+  if (!sel.length) sel = activeChans();
+  $("#detChips").replaceWith(Object.assign(chanChips(new Set(sel), () => {}), { id: "detChips" }));
+  $("#detCap").textContent = `capture #${S.cap.seq} · ${fmtSec(S.cap.dur, 0)} at ${fmtRate(S.cap.rate || S.rate)}`;
+  $("#detOut").innerHTML = ""; $("#detMs").textContent = ""; $("#detAddAll").disabled = true; DET = null;
+  $("#dlgDetect").showModal();
+  runDetect();
+}
+async function runDetect() {
+  const chans = chipValues($("#detChips"));
+  const out = $("#detOut");
+  if (!chans.length) { out.innerHTML = ""; out.append(el("div", { class: "detnote" }, "Select the channels to look at.")); return; }
+  out.innerHTML = ""; out.append(el("div", { class: "detnote busy" }, `detecting on ${chans.map(chTag).join(", ")}…`));
+  $("#detRun").disabled = true;
+  try {
+    const r = DET = await detectApi(chans, $("#detBuses").checked);
+    renderDetect(r);
+  } catch (e) { out.innerHTML = ""; out.append(el("div", { class: "detnote err" }, "detection failed: " + e.message)); }
+  finally { $("#detRun").disabled = false; }
+}
+function renderDetect(r) {
+  const out = $("#detOut"); out.innerHTML = "";
+  const best = r.best || [];
+  $("#detMs").textContent = `${(r.analysed || []).length} channel${(r.analysed || []).length === 1 ? "" : "s"} analysed in ${Math.round(r.ms)} ms`;
+  $("#detAddAll").disabled = !best.some((c) => c.decoder);
+  const add = (cs) => addDetected(cs);
+  if (best.length) {
+    out.append(el("div", { class: "dethead" }, el("span", {}, "protocol"), el("span", {}, "channels"), el("span", {}, "confidence"), el("span", {}, "evidence / preview"), el("span")));
+    for (const c of best) out.append(candRow(c, add));
+  } else out.append(el("div", { class: "detnote" }, `No protocol recognised on ${(r.analysed || []).map(chTag).join(", ") || "the selected channels"}.`));
+  const key = (c) => c.protocol + JSON.stringify(c.channels);
+  const used = new Set(best.map(key));
+  const alts = Object.entries(r.channels || {}).map(([ch, cs]) => [+ch, cs.filter((c) => !used.has(key(c)))]).filter(([, cs]) => cs.length);
+  const buses = (r.buses || []).filter((c) => !used.has(key(c)));
+  if (alts.length || buses.length) {
+    out.append(el("div", { class: "detsub" }, "Alternatives"));
+    for (const [ch, cs] of alts) out.append(el("details", { class: "detalt" },
+      el("summary", {}, el("span", { class: "role", style: `--chc:${UI.colors[ch]}` }, el("i"), chTag(ch)),
+        ` ${cs.length} more: `, el("span", { class: "muted" }, cs.slice(0, 3).map((c) => `${c.label} (${Math.round(c.confidence * 100)} %)`).join(" · "))),
+      ...cs.map((c) => candRow(c, add))));
+    if (buses.length) out.append(el("details", { class: "detalt" },
+      el("summary", {}, `Other bus candidates (${buses.length}): `, el("span", { class: "muted" }, buses.slice(0, 3).map((c) => c.label).join(" · "))),
+      ...buses.map((c) => candRow(c, add))));
+  }
+  const claimed = new Set(best.flatMap((c) => Object.values(c.channels || {}).map(Number)));
+  const idle = (r.idle || []).filter((c) => !claimed.has(+c));       // e.g. a quiet SPI CS line is not "idle"
+  if (idle.length) out.append(el("div", { class: "detidle" }, "Idle / too little activity: ",
+    ...idle.map((c) => el("span", { class: "role", style: `--chc:${UI.colors[c]}` }, el("i"), chTag(c)))));
+}
+$("#decDetect").onclick = () => openDetect(null);
+$("#detRun").onclick = () => runDetect();
+$("#detAddAll").onclick = () => { if (DET) addDetected(DET.best || []); $("#detAddAll").disabled = true; };
+for (const b of $$("[data-detsel]")) b.onclick = () => {
+  const want = b.dataset.detsel === "active" ? new Set(activeChans()) : b.dataset.detsel === "visible" ? new Set([...Array(NCH).keys()].filter((c) => !UI.hidden[c])) : new Set();
+  for (const i of $$("#detChips input[data-chan]")) i.checked = want.has(+i.dataset.chan);
+};
+
+// --- decoder type "Auto-detect": channel chips + what it currently finds ---
+let autoTimer = null, autoFound = null;
+function buildAutoFields(d) {
+  const box = $("#decFields");
+  box.innerHTML = "";
+  const sel = new Set(d ? decChans(d) : activeChans().filter((c) => !UI.hidden[c]).slice(0, 1));
+  box.append(el("div", { class: "full" }, el("div", { class: "fieldlbl" }, "Channels — one pin finds UART, CAN, 1-Wire …; several also find buses (I²C, SPI, SWD …)"),
+    chanChips(sel, () => { clearTimeout(autoTimer); autoTimer = setTimeout(autoPreview, 250); })));
+  box.append(el("label", { class: "chk full" }, el("input", { type: "checkbox", "data-path": "buses", "data-kind": "bool", checked: !d || d.buses !== false, onchange: () => autoPreview() }), "Look for buses across the channels"));
+  box.append(el("div", { class: "full autobox" }, el("div", { class: "fieldlbl" }, el("span", { id: "autoHead" }, "Detected"),
+    el("button", { type: "button", class: "mini", id: "autoFix", disabled: true, title: "replace this Auto-detect decoder with the decoder(s) found — fixed settings, no detection per capture",
+      onclick: () => {
+        const cands = (autoFound?.best || []).filter((c) => c.decoder);
+        if (!cands.length) return;
+        addDetected(cands, editing);
+        $("#dlgDecoder").close("fixed");
+      } }, "Make fixed decoder(s)")),
+  el("div", { id: "autoOut" })));
+  autoPreview();
+}
+async function autoPreview() {
+  const out = $("#autoOut"); if (!out) return;
+  const chans = chipValues($("#decFields .chips"));
+  autoFound = null; $("#autoFix").disabled = true;
+  out.innerHTML = "";
+  if (!S.capId) { out.append(el("div", { class: "detnote" }, "No capture — the decoder detects on every capture once there is one.")); return; }
+  if (!chans.length) { out.append(el("div", { class: "detnote" }, "Select at least one channel.")); return; }
+  out.append(el("div", { class: "detnote busy" }, `detecting on capture #${S.cap.seq}…`));
+  try {
+    const r = await detectApi(chans, $("#decFields [data-path=buses]")?.checked !== false);
+    if (JSON.stringify(chipValues($("#decFields .chips"))) !== JSON.stringify(chans)) return;   // changed meanwhile
+    autoFound = r; out.innerHTML = "";
+    $("#autoHead").textContent = `Detected on capture #${S.cap.seq} (${Math.round(r.ms)} ms)`;
+    for (const c of r.best || []) out.append(candRow(c, null));
+    if (!(r.best || []).length) out.append(el("div", { class: "detnote" }, `No protocol found on ${chans.map(chTag).join(", ")} in this capture.`));
+    $("#autoFix").disabled = !(r.best || []).some((c) => c.decoder);
+  } catch (e) { out.innerHTML = ""; out.append(el("div", { class: "detnote err" }, e.message)); }
+}
+
+// --- right-click menu on a channel (waveform gutter or channel list) ---
+function channelMenu(e, c) {
+  e.preventDefault(); e.stopPropagation();
+  const m = $("#ctxMenu"); m.innerHTML = "";
+  const item = (text, fn, title) => el("button", { type: "button", title, onclick: () => { hideCtx(); fn(); } }, text);
+  m.append(el("div", { class: "menu-h" }, `${UI.names[c]}${UI.names[c] !== chTag(c) ? " · " + chTag(c) : ""}`),
+    item(`Detect protocol on ${chTag(c)}…`, () => openDetect([c]), "find the protocol and its settings on this pin"),
+    item(`Add Auto-detect decoder on ${chTag(c)}`, () => {
+      UI.decoders.push({ id: "d" + Date.now().toString(36), type: "auto", name: uniqueDecName("Auto"), enabled: true, ch: {}, channels: [c], buses: true });
+      decodersChanged();
+    }, "a decoder that detects the protocol on every capture"),
+    item(`Hide ${chTag(c)}`, () => { UI.hidden[c] = true; saveUI("hidden"); renderChannels(); relayout(); }));
+  m.hidden = false;
+  m.style.left = Math.min(e.clientX, innerWidth - m.offsetWidth - 8) + "px";
+  m.style.top = Math.min(e.clientY, innerHeight - m.offsetHeight - 8) + "px";
+}
+function hideCtx() { $("#ctxMenu").hidden = true; }
+addEventListener("click", (e) => { if (!$("#ctxMenu").contains(e.target)) hideCtx(); });
+addEventListener("keydown", (e) => { if (e.key === "Escape") hideCtx(); });
+addEventListener("blur", hideCtx);
+$("#chanList").addEventListener("contextmenu", (e) => {
+  const row = e.target.closest(".ch"); if (!row) return;
+  channelMenu(e, [...row.parentElement.children].indexOf(row));
 });
 
 // ---------------------------------------------------------------------------
@@ -575,7 +791,8 @@ async function loadAnnotations() {
     S.ann = r.ann; S.annFor = key;
     S.annByRow = {};
     for (const a of r.ann) (S.annByRow[a.row] ??= []).push(a);
-    if (decs.some((x) => x.type === "sigrok")) relayout();       // its rows are known only now
+    if (decs.some((x) => x.type === "sigrok" || x.type === "auto")) relayout();   // their rows are known only now
+    if (decs.some((x) => x.type === "auto")) renderDecoders();                     // shows what was found
     S.previews[id] = previewText(r.ann);
     renderAnnTable(); runSearch(false); requestDraw();
     const it = $(`#capList .cap[data-id="${id}"] .prev`); if (it) it.textContent = S.previews[id];
@@ -691,6 +908,8 @@ function consoleAppend(meta, ann) {
   const atBottom = pre.parentElement.scrollTop + pre.parentElement.clientHeight >= pre.parentElement.scrollHeight - 30;
   const hex = $("#conFmt").value === "hex", ts = $("#conTs").checked;
   const uartRows = new Set(enabledDecoders().filter((d) => d.type === "uart").flatMap((d) => decoderRows(d).map((r) => r.row)));
+  for (const d of enabledDecoders()) if (d.type === "auto")          // auto-detected UARTs: "<name> · UART … RX"
+    for (const a of ann) if (a.row.startsWith(d.name + " · UART") && / (RX|TX)$/.test(a.row)) uartRows.add(a.row);
   const multi = new Set(ann.map((a) => a.row)).size > 1 || Object.keys(CON.open).length > 1;
   const frag = document.createDocumentFragment();
   const gapped = meta.gap_ms != null && meta.gap_ms > 0;
@@ -880,7 +1099,8 @@ function draw() {
       ctx.fillStyle = decColor(r.dec); ctx.globalAlpha = .9;
       ctx.beginPath(); ctx.roundRect(18, r.y + 4, 4, r.h - 8, 2); ctx.fill(); ctx.globalAlpha = 1;
       ctx.fillStyle = TH.muted; ctx.font = `11px ${getComputedStyle(document.body).fontFamily}`;
-      ctx.fillText(r.row, 28, cy);
+      ctx.save(); ctx.beginPath(); ctx.rect(0, r.y, GUT - 8, r.h); ctx.clip();
+      ctx.fillText(r.label || r.row, 28, cy); ctx.restore();
     }
   }
 
@@ -1171,8 +1391,10 @@ addEventListener("mouseup", (e) => {
   drag = null;
 });
 cv.addEventListener("contextmenu", (e) => {
-  e.preventDefault(); if (!S.cap) return;
-  const r = cv.getBoundingClientRect();
+  e.preventDefault();
+  const r = cv.getBoundingClientRect(), row = rowAt(e.clientY - r.top);
+  if (e.clientX - r.left < GUT && row?.kind === "ch") return channelMenu(e, row.ch);   // channel name: menu
+  hideCtx(); if (!S.cap) return;
   S.cursors.b = snap(clamp(sOf(e.clientX - r.left), 0, S.n), rowAt(e.clientY - r.top)); requestDraw();
 });
 cv.addEventListener("dblclick", (e) => { const r = cv.getBoundingClientRect(); zoomAt(1 / 4, sOf(e.clientX - r.left)); });

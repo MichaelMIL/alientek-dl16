@@ -29,6 +29,11 @@ logic analyzer, plus a browser-based analyzer app built on it.
 * **Decoders** — UART, SPI, I²C, CAN, 1-Wire, WS2812 (NeoPixel) built in, plus every installed
   **sigrok decoder** (100+ incl. SWD, USB PD, Modbus, DHT11, 24xx EEPROM; needs libsigrokdecode,
   e.g. from PulseView) and ATK-Logic's extra ones (MIPI DSI, SDIO, …) if it is installed.
+* **Protocol auto-detection** — point it at a pin (or a few) and get the protocol with its
+  settings: UART baud/format/polarity, CAN bit rate, 1-Wire, WS2812, IR, DHT11, USB PD, PWM, and
+  buses with the role of each line (I²C, SPI mode, SWD, JTAG, I²S, …), verified by decoding and
+  ready to add as a decoder — in the web app (**Decoders → detect…**, Auto-detect decoder), the
+  library (`atk.autodetect`) and the MCP server (`detect_protocols`) — [docs/autodetect.md](docs/autodetect.md).
 * **Timed runs and export** — continuous capture every N seconds; export to sigrok `.sr`, VCD,
   CSV (decoded data), raw binary (`.bin`, 16-bit samples) or the vendor's `.atkdl`; open `.atkdl`
   sessions from ATK-Logic (examples in `data/vendor_samples/`).
@@ -94,6 +99,7 @@ power cycle.
 | [docs/python-library.md](docs/python-library.md) | Driver / analysis API, recorder CLI, file formats |
 | [docs/web-app.md](docs/web-app.md) | Web app guide and API |
 | [docs/mcp-server.md](docs/mcp-server.md) | MCP server for AI assistants |
+| [docs/autodetect.md](docs/autodetect.md) | Protocol auto-detection: protocols, how each is recognised, results, limits |
 | [docs/hardware.md](docs/hardware.md) | The analyzer and the D1 mini test rig |
 | [Presentation (PDF)](docs/presentation/alientek-dl16-presentation.pdf) | 23 slides: the project, how we took control of the device, and the MCP server |
 
@@ -127,7 +133,7 @@ docs/                documentation, presentation, images, image-generation tools
 firmware/            MicroPython test signal for a Wemos D1 mini
 legacy/              early reverse-engineering scripts (boot.py, capture.py, stream.py, …)
 tools/               Wireshark/pcap export helpers
-tests/               offline tests: decoders, interval, binary export
+tests/               offline tests: decoders, interval, binary export, auto-detection
 ```
 
 Each directory has its own README.

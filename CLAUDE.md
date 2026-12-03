@@ -21,15 +21,15 @@ Reverse-engineer the USB protocol and write a Python driver that boots and captu
 ## Layout
 | Path | Purpose |
 |------|---------|
-| `atk/` | **Python library** (deps: numpy, libusb1): `protocol.py` (command payloads, parsers), `driver.py` (`ATK`: init/boot/capture, fast re-arm ≈0.65 s), `analysis.py` (edge lists, stats, decoders, .sr/.vcd/.csv/.bin), `atkdl.py` (vendor session files), `sigrok.py` (runs installed sigrok decoders), `recordings.py` (on-disk format), `record.py` (CLI `python3 -m atk.record`) |
+| `atk/` | **Python library** (deps: numpy, libusb1): `protocol.py` (command payloads, parsers), `driver.py` (`ATK`: init/boot/capture, fast re-arm ≈0.65 s), `analysis.py` (edge lists, stats, decoders, .sr/.vcd/.csv/.bin), `autodetect.py` + `autodetect_bus.py` (protocol auto-detection: single pin / buses → ready decoder configs; decoder type `"auto"`), `atkdl.py` (vendor session files), `sigrok.py` (runs installed sigrok decoders), `recordings.py` (on-disk format), `record.py` (CLI `python3 -m atk.record`) |
 | `webapp/` | **Web viewer**: `server.py` (aiohttp backend, owns the device) + `static/` front end. Run `python3 -m webapp` → http://127.0.0.1:8080 |
-| `mcp_server/` + `.mcp.json` | **MCP server** (31 tools), `python3 -m mcp_server`; talks to webapp over HTTP and auto-starts it |
+| `mcp_server/` + `.mcp.json` | **MCP server** (32 tools), `python3 -m mcp_server`; talks to webapp over HTTP and auto-starts it |
 | `data/` | `recordings/` (sessions; clean reference `20261128-175432`), `vendor_samples/` (ATK-Logic example `.atkdl` captures, Apache-2.0), `usb_captures/` (only `*.analyzer.pcapng` tracked — raw traces contain keyboard traffic), `samples/`, `raw/` (big local dumps, gitignored), `exports/` (gitignored) |
 | `docs/` | Documentation + presentation + images; `docs/tools/` regenerates images. Keep in sync with code |
 | `firmware/esp_hello/` | MicroPython test signal for the D1 mini (`d1mini_backup.bin` here is gitignored — may hold Wi-Fi creds) |
 | `legacy/` | Early scripts (`boot.py`, `capture.py`, `stream.py`, `decode.py`, …) — import each other, run from inside `legacy/` |
 | `tools/` | pcap export helpers, usbmon script, `usblog/` (LD_PRELOAD logger for the vendor app's USB traffic) |
-| `tests/` | offline tests (`python3 tests/test_decoders.py`, `tests/test_interval_export.py`) — run after changes |
+| `tests/` | offline tests (`python3 tests/test_decoders.py`, `tests/test_interval_export.py`, `tests/test_autodetect_api.py`) — run after changes |
 | `requirements.txt` | Pinned dependencies |
 
 ## Boot Sequence (6 Phases) — from Wireshark analysis
@@ -79,6 +79,7 @@ Keep these docs updated when the protocol understanding or the tools change.
 - [x] RLE + software serial trigger (UART) in library, web app, MCP
 - [x] Long streams (rate × ch ≤ 320 MS/s), glitch filter, waveform search
 - [x] RLE channel alignment after memory-full: end-aligned (verified)
+- [x] Protocol auto-detection, single pin + buses (docs/autodetect.md); decoder type `"auto"`, MCP `detect_protocols` (32 tools)
 
 ## Notes
 - `usbmon` must be unloaded before running scripts (it steals IN packets): `sudo rmmod usbmon`

@@ -57,6 +57,17 @@ SHOTS = [
                               "await __sleep(1500); UI.hidden.fill(true); UI.hidden[6] = UI.hidden[7] = false;"
                               "renderChannels(); relayout(); setView(4995000, 5070000);", 1.5,
      "data/vendor_samples/eeprom_24c02_i2c.atkdl"),
+    ("webapp_autodetect.png", "", "$('#follow').checked = false; selectCapture(S.caps.at(-1).id, false); await __sleep(800);"
+                                  "document.querySelector('#chActive').click(); await __sleep(200);"
+                                  "document.querySelector('#decDetect').click(); await __sleep(3000);"
+                                  "for (const d of document.querySelectorAll('#detOut details')) { d.open = true; break; }", 1.0,
+     "data/vendor_samples/eeprom_24c02_i2c.atkdl"),
+    ("webapp_autodetect_decoder.png", "", "UI.decoders.forEach((d) => d.enabled = false);"
+                                          "UI.decoders.push({id: 'au', type: 'auto', name: 'Auto', enabled: true, ch: {}, channels: [0]});"
+                                          "decodersChanged(); $('#follow').checked = false; selectCapture(S.caps.at(-1).id, false);"
+                                          "await __sleep(2000); document.querySelector('#chActive').click(); await __sleep(300);"
+                                          "openDecoder(UI.decoders.find((d) => d.type === 'auto')); await __sleep(2500);", 1.0,
+     "data/vendor_samples/uart_tx_115200.atkdl"),
     ("webapp_search.png", "act", "const s=document.querySelector('#search'); s.value='world';"
                                  "s.dispatchEvent(new Event('input'));", 1.0),
     ("webapp_trigger.png", "act", "await fetch('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'},"

@@ -2,13 +2,15 @@
 
 [`mcp_server/server.py`](../mcp_server/server.py) is a [Model Context Protocol](https://modelcontextprotocol.io)
 server. It gives AI assistants — Claude Code, Claude Desktop or any MCP client — tools to
-configure the acquisition, capture signals, measure them, decode UART / SPI / I²C / CAN / 1-Wire / WS2812, watch a
-serial line, wait for activity, export files and manage recordings.
+configure the acquisition, capture signals, measure them, detect unknown protocols and their settings,
+decode UART / SPI / I²C / CAN / 1-Wire / WS2812, watch a serial line, wait for activity, export files and
+manage recordings.
 
 Ask things like:
 
 * *"Capture and tell me what's on the analyzer."*
 * *"What's the baud rate on CH2, and what is it printing?"*
+* *"What protocols are on channels 1–8, and which line is the clock?"*
 * *"Watch the UART on channel 2 for 10 seconds."*
 * *"Wait until something happens on CH5, I'm about to press the button."*
 * *"Measure the frequency and duty cycle on CH3 and export the capture for PulseView."*
@@ -106,7 +108,8 @@ start of the capture**. `capture_id` defaults to the newest capture.
 |------|--------------|
 | `list_captures(limit=20)` | recent captures: time, gap, active channels |
 | `channel_stats(capture_id, channels)` | edges, levels, high fraction, pulse widths, period, frequency, duty, periodicity, UART baud guess |
-| `decode(protocol, …)` | UART (`rx`, `tx`, `baud`, `data_bits`, `parity`, `stop_bits`, `invert`), SPI (`clk`, `mosi`, `miso`, `cs`, `cpol`, `cpha`, `bits`), I²C (`scl`, `sda`), CAN (`line` = CAN_RX, `bitrate`, `sample_point`), 1-Wire `onewire` (`line`, `overdrive`), WS2812 (`line`, `order`); CAN / 1-Wire / WS2812 print one line per frame; `detail=True` lists every item with time; `all_captures=True` decodes everything in memory |
+| `detect_protocols(channels, capture_id, start_ms, end_ms, buses=True)` | what is on which channel, with the settings: single pins (UART baud/format/polarity, LIN, DMX512, MIDI, CAN bit rate, 1-Wire, WS2812, IR, DHT11, USB PD, PWM/clock) and buses with the role of each line (I²C, SPI with CPOL/CPHA, I²S, SWD, JTAG, MDIO, PS/2, Wiegand, UART pairs). Lists confidence, evidence and a preview per result, the matching `decode()` / `sigrok_decode()` call, the alternatives per channel and the idle channels. Default: every channel with activity |
+| `decode(protocol, …)` | `protocol="auto"` with `channels=[…]` (default: the channels with activity) detects and decodes in one step, again for every capture with `all_captures=True`; UART (`rx`, `tx`, `baud`, `data_bits`, `parity`, `stop_bits`, `invert`), SPI (`clk`, `mosi`, `miso`, `cs`, `cpol`, `cpha`, `bits`), I²C (`scl`, `sda`), CAN (`line` = CAN_RX, `bitrate`, `sample_point`), 1-Wire `onewire` (`line`, `overdrive`), WS2812 (`line`, `order`); CAN / 1-Wire / WS2812 print one line per frame; `detail=True` lists every item with time; `all_captures=True` decodes everything in memory |
 | `uart_monitor(channel, baud, duration_s)` | serial monitor: captures continuously for up to 120 s and returns timestamped lines |
 | `read_waveform(capture_id, channels, start_ms, end_ms, width)` | text rendering of the waveform (`‾` high, `_` low, `\|` edge, `#` busy); auto-zooms to activity |
 | `find_waveform(conditions, capture_id, start_ms, end_ms, limit)` | places where all conditions hold, e.g. `{"2": "F", "3": "1"}` |
@@ -304,5 +307,9 @@ blocks the analyzer.
   gaps), so `uart_monitor` can miss lines; it marks lines cut by a gap with `⋯`.
 * **Acquisition.** `configure_acquisition()` sets the sample rate (1 MHz – 1 GHz), capture
   length and threshold for all later captures; the web UI shows the same settings.
+* **Detected decoders and the web UI.** The web UI keeps its decoder list in the browser, so
+  `detect_protocols` cannot add decoders there; it prints each result's decoder config
+  (0-based channels, the format of `POST /api/captures/{id}/decode`) and the equivalent
+  `decode()` call. In the browser, **Decoders → detect…** does the same with *Add decoder*.
 * **Testing without hardware.** Start the backend with `--no-connect`, then
   `load_recording("20261128-175432")` — all analysis tools work on recorded data.
