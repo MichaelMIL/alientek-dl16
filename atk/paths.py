@@ -34,3 +34,13 @@ elif os.path.isfile(os.path.join(_PKG_PARENT, "pyproject.toml")):     # a checko
     ROOT = _PKG_PARENT
 else:                                                                 # pip install into site-packages
     ROOT = _user_dir()
+
+
+def utf8_console():
+    """Print UTF-8 whatever the console (Windows pipes and consoles default to cp1252, which can't
+    show "→", "µs" …); characters a console can't show become "?" instead of a crash."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):        # replaced / detached streams
+            pass

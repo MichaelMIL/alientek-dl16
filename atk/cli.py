@@ -16,6 +16,8 @@ COMMANDS = {"web": ("webapp.server", "the web viewer"),
 def main():
     import multiprocessing
     multiprocessing.freeze_support()            # decode worker processes in the release bundle
+    from atk.paths import utf8_console
+    utf8_console()
     args = sys.argv[1:]
     if args[:1] in (["--version"], ["-V"]):
         try:

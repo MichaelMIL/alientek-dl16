@@ -1022,6 +1022,8 @@ class Server:
 
 
 def main():
+    from atk.paths import utf8_console
+    utf8_console()
     ap = argparse.ArgumentParser(description="ATK logic analyzer web app")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)

@@ -37,6 +37,8 @@ def wait_until(t: float, stop: dict, clock=time.monotonic, sleep=time.sleep, ste
 
 
 def main():
+    from atk.paths import utf8_console
+    utf8_console()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--captures", type=int, default=0, help="stop after N captures (0 = unlimited)")
     ap.add_argument("--minutes", type=float, default=0, help="stop after N minutes")
