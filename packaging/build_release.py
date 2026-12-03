@@ -112,13 +112,18 @@ def smoke(out: str, port: int = 8099):
         assert "ALIENTEK" in text, text[:80]
         lib = json.load(urllib.request.urlopen(base + "/api/sigrok/decoders"))
         print("protocol library:", len(lib["decoders"]), "decoders")
-        if any(d["id"] == "uart" for d in lib["decoders"]):     # libsigrokdecode installed on this runner
-            dec = [{"type": "sigrok", "name": "L", "ids": ["uart"], "ch": {"rx": 0}, "options": {"baudrate": 115200}}]
-            body = json.dumps({"decoders": dec}).encode()
-            ann = json.load(urllib.request.urlopen(urllib.request.Request(
-                f"{base}/api/captures/{cap}/decode", body, {"Content-Type": "application/json"}), timeout=120))["ann"]
-            print("library decode (worker process):", len(ann), "annotations")
-            assert ann and not any(a["text"].startswith("error") for a in ann), ann[:3]
+        # a protocol-library decode runs in the worker process: libsigrokdecode's uart where the
+        # runner has it, else the pulse_width example decoder that ships in every bundle
+        ids = {d["id"] for d in lib["decoders"]}
+        lib_dec = ({"type": "sigrok", "name": "L", "ids": ["uart"], "ch": {"rx": 0}, "options": {"baudrate": 115200}}
+                   if "uart" in ids else
+                   {"type": "sigrok", "name": "L", "ids": ["pulse_width"], "ch": {"data": 0}, "options": {}})
+        assert lib_dec["ids"][0] in ids, sorted(ids)[:10]
+        body = json.dumps({"decoders": [lib_dec]}).encode()
+        ann = json.load(urllib.request.urlopen(urllib.request.Request(
+            f"{base}/api/captures/{cap}/decode", body, {"Content-Type": "application/json"}), timeout=180))["ann"]
+        print(f"library decode {lib_dec['ids'][0]} (worker process):", len(ann), "annotations")
+        assert ann and not any(a["text"].startswith("error") for a in ann), ann[:3]
         print("smoke test passed")
     finally:
         p.terminate()
