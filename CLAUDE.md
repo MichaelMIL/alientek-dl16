@@ -47,6 +47,9 @@ Phase 5  FPGA Config           BULK EP0x02    2048B upload → capability respon
                                               FW tag "L1" at offset 0x600
 Phase 6  Capture Params        BULK EP0x02    CMD_PARAM_EF + CMD_PARAM_C9 (fire-and-forget)
                                               + CMD_START → capability echoed back = ready
+Phase 7  Stay awake (LED)      BULK EP0x02    CMD_START is fpgaDormancy: wake (CMD_CFG_1) exactly
+                                              ~0.9 s later + again 0.1 s later, else LED turns red
+                                              (ATK.boot/_stay_awake; docs/hardware.md "Indicator LED")
 ```
 
 ## Key Protocol Facts
@@ -59,6 +62,8 @@ Phase 6  Capture Params        BULK EP0x02    CMD_PARAM_EF + CMD_PARAM_C9 (fire-
   - type 0x10 = FPGA config, 0x11 = params (flags/threshold/rate idx/depth/trigger pos), 0x12 = simple trigger, 0x13 = stage trigger, 0x14 = serial trigger, 0x15 = stop, 0x17 = PWM, 0x18 = exit (full re-arm)
   - FPGA commands sent outside the capture sequence (e.g. PWM) need CMD_CFG_1 + 100 ms first, or the device ignores them
 - FPGA registers at `0xF4xxxx` with 0x200-byte spacing
+- The capability reply to CMD_FPGA (0x10) repeats endlessly — not a sign of a running capture (only non-capability chunks are)
+- ATK-Logic sends a second probe with byte 8 = 7 (`CMD_PROBE_7`); bytes ≥ 8 of 510-byte commands are NOT always ignored
 
 ## Current State (as of 2026-11-28)
 Capture works end to end without the vendor app doing the capture: `atk.driver.ATK` boots,

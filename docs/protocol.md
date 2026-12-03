@@ -155,22 +155,28 @@ channel 2 jumper: 1 kHz … 20 MHz exact (to the 5 ns step), duty within 0.04 %.
 | Identity | `0a 81 01 61 01 09 02 00 …` | byte 3 mode (`'a'` application, `'b'` bootloader) · bytes 4–5 MCU version 1·10 + 9 = **19** · byte 6 hardware version **2** · byte 8 level (1 = Plus). Static |
 | Ack | `0a 87 01 NN NN NN …` | `NN` = session counter, +1 per exchange, persists across host sessions |
 | Capability | `0a 02 10 02 36 00 …` | Reply to `CMD_FPGA`. De-interleaved: `0a 02 0d 00 ff 00` `01 02 10` `02 16` `0b 08` `DL16` `00 0b` — FPGA version 2·100 + 0x16 = **222**, model name; `0b 08` unknown (the vendor computes 1108 from it) |
-| Arm-status cycle | `0d 00 16 0b` · `ff 00 08 44` · `01 02 4c 31` · `0a 02 10 02 36` (repeating) | Sent by an already-armed device after `CMD_FPGA` / `CMD_CFG_1` |
+| Capability repeats | `0d 00 16 0b` · `ff 00 08 44` · `01 02 4c 31` · `0a 02 10 02 36` (repeating) | The capability reply's four interleaved records, sent again and again after `CMD_FPGA` until the host moves on. Long read as "already armed" — it isn't (corrected 2026-12-03) |
 
 ## 5. Boot sequence
 
 ```
 CMD_PROBE                    repeat until identity (0xFF = not ready)
+CMD_PROBE_7                  (byte 8 = 7, as ATK-Logic) → 1 reply
 CMD_CFG_0, CMD_CFG_1         → 2 acks
-CMD_FPGA                     → capability
-   ├─ fresh device:          wait ~300 ms, PWM1 stop, PWM0 stop, CMD_START → ack
-   └─ already armed          (capability followed by > 5 arm-status blocks):
+CMD_FPGA                     → capability (repeated: read one, ignore the rest)
+   ├─ normal:                wait ~300 ms, PWM1 stop, PWM0 stop, 30 ms, CMD_START (= sleep) → ack,
+   │                         CMD_CFG_1 (wake) 0.9 s after CMD_START, CMD_CFG_1 again 0.1 s later
+   └─ capture still running  (chunks other than the capability reply, e.g. after a crash):
                              CMD_STOP, drain, then the vendor re-arm:
-                             CMD_START_A, 1.7 s, CMD_CFG_1, PWM1 stop, PWM0 stop, TYPE_18, CMD_START
-→ device idle
+                             CMD_START_A, 1.7 s, CMD_CFG_1, PWM1 stop, PWM0 stop, TYPE_18, CMD_START,
+                             wakes as above
+→ device idle, FPGA awake (LED green = connected; red = not connected, blue = capturing)
 ```
 
-Devices usually come up "already armed" — including straight after a power cycle.
+This is ATK-Logic's connect (recorded with `tools/usblog`, replayed byte for byte). The timing of
+the wake matters: sent at once after `CMD_START`, or later than ~1.3 s, it is ignored and the LED
+goes red a few seconds later (captures still work). Until 2026-12-03 the repeated capability reply
+was taken for a running capture, so every boot took the re-arm branch.
 
 ## 6. Capture sequence
 

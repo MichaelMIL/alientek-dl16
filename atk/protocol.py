@@ -27,6 +27,9 @@ def _pad(header: bytes, total: int) -> bytes:
 
 # Phase 2/3 — 510-byte probe (only first 8 bytes matter to device)
 CMD_PROBE = _pad(bytes([0x0A, 0x81, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x00]), 510)
+# ATK-Logic's second probe right after the identity (byte 8 = 7); part of the connect sequence
+# that keeps the FPGA awake (LED green), see ATK.boot()
+CMD_PROBE_7 = _pad(bytes([0x0A, 0x81, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07]), 510)
 
 # Phase 4 — 510-byte channel config (byte[2] = channel index)
 def cmd_channel(channel: int) -> bytes:

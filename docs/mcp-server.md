@@ -90,7 +90,7 @@ start of the capture**. `capture_id` defaults to the newest capture.
 
 | Tool | What it does |
 |------|--------------|
-| `analyzer_status()` | state, firmware, acquisition, recorded channels, hardware trigger, PWM outputs, run statistics, captures in memory, web-UI address |
+| `analyzer_status()` | state and the analyzer's LED (red = not connected, green = connected, blue = capturing), firmware, acquisition, recorded channels, hardware trigger, PWM outputs, run statistics, captures in memory, web-UI address |
 | `connect_analyzer()` | (re)connect and boot |
 | `configure_acquisition(sample_rate_mhz, duration_ms, threshold_v, channels, rle)` | sample rate 1 MHz – 1 GHz, capture length, input threshold, recorded channels (1 GHz ≤ 8), RLE compression (up to 2000 M samples of quiet signals) |
 | `set_trigger(conditions, position_percent=10, wait_s=10)` / `clear_trigger()` | hardware trigger, e.g. `{"2": "F"}` = CH02 falling (R, F, C, 1, 0; all must hold) |

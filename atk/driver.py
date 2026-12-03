@@ -304,6 +304,8 @@ class ATK:
         self.identity = ident
         if ident["mode"] != "application":
             raise ATKError(f"device is in {ident['mode']} mode — replug it")
+        self._write(P.CMD_PROBE_7, "PROBE_7")              # as ATK-Logic (see the end of boot)
+        self._drain(512, 100, quiet=1)
 
         self._write(P.CMD_CFG_0, "CFG_0")
         self._write(P.CMD_CFG_1, "CFG_1")
@@ -311,16 +313,21 @@ class ATK:
 
         self._write(P.CMD_FPGA, "FPGA")
         cap, tail = None, []
-        for d in self._drain(2048, 200, quiet=2, limit=12):
+        # The analyzer keeps repeating its capability reply (identical 2048-byte chunks); only
+        # chunks of another kind mean a capture is still running from an earlier session.
+        for d in [self._read(2048, 200)] + [self._read(2048, 100) for _ in range(3)]:
+            if d is None:
+                continue
             if "fpga_version" not in self.identity:
                 self.identity.update(P.parse_device_info(d))
+            c = P.parse_capability(d)
             if cap is None:
-                cap = P.parse_capability(d)
-            else:
+                cap = c or None
+            elif not c:
                 tail.append(d)
         if cap is None:
             raise ATKError("no capability response to CMD_FPGA")
-        pre_armed = len(tail) > 5
+        pre_armed = bool(tail)
         self._v(f"    {P.describe_device(self.identity)}")
         self._v(f"    capability ok, pre_armed={pre_armed}")
 
@@ -332,11 +339,25 @@ class ATK:
             time.sleep(0.3)
             self._write(P.CMD_PARAM_EF, "PWM1 stop")
             self._write(P.CMD_PARAM_C9, "PWM0 stop")
+            time.sleep(0.03)
             self._write(P.CMD_START, "START")
-            if not self._drain(512, 200):
+            t_sleep = time.monotonic()
+            if not self._drain(512, 100, quiet=1):
                 raise ATKError("CMD_START not acknowledged")
-        self.wake()
+            self._stay_awake(t_sleep)                  # (_second_session ends with it too)
         self.state = "idle"
+
+    def _stay_awake(self, t_sleep: float, at: float = 0.9):
+        """End of the connect as ATK-Logic does it, so the LED stays green. CMD_START is the
+        sleep command (`0a 87 00`): the FPGA powers down over about a second. A wake sent
+        `at` ≈ 0.9 s after it keeps it awake for good; one sent at once or later than ~1.3 s
+        is ignored and the LED goes red a few seconds later (tested 2026-12-03 with ATK-Logic's
+        connect replayed byte for byte). ATK-Logic then wakes again 0.1 s later."""
+        time.sleep(max(0.0, t_sleep + at - time.monotonic()))
+        self._write(P.CMD_CFG_1, "WAKE")
+        self._drain(512, 100, quiet=1)
+        time.sleep(0.1)
+        self.wake()
 
     def wake(self):
         """FPGA active (`0a 87 01`, the vendor's fpgaActive): the device LED shows green
@@ -361,9 +382,10 @@ class ATK:
         self._write(P.CMD_TYPE_18, "TYPE_18")
         time.sleep(0.03)
         self._write(P.CMD_START, "START")
-        if not self._drain(512, 200):
+        t_sleep = time.monotonic()
+        if not self._drain(512, 100, quiet=1):
             raise ATKError("CMD_START (re-arm) not acknowledged")
-        self.wake()
+        self._stay_awake(t_sleep)
 
     def init(self, allow_atk: bool = False):
         """Boot the analyzer. The vendor app is NOT needed (verified after a real power

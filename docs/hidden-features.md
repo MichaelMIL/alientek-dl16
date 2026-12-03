@@ -39,10 +39,13 @@ Long commands (2048 B, FPGA) — the complete set is `0x10`–`0x15`, `0x17`, `0
 
 ## 2. LED
 
-There is no LED command; the LED follows the FPGA power state. `0a 87 01` (wake, `fpgaActive`)
-→ green, `0a 87 00` (sleep, `fpgaDormancy`) → red. **Fixed 2026-12-02:** our boot ended with the sleep
-command, so the LED stayed red while connected; the driver now wakes the FPGA after booting and puts
-it to sleep on close, like the vendor app.
+Colours: **red = not connected, green = connected, blue = capturing** (off = power off / firmware
+update). There is no LED command; the LED follows the FPGA power state: `0a 87 01` (wake,
+`fpgaActive`) → green, `0a 87 00` (sleep, `fpgaDormancy`) → red, blue while a capture runs.
+**Fixed 2026-12-02/03:** our boot ended with the sleep command, and the wake after it came at the
+wrong moment, so the LED went red a few seconds after connecting. The driver now ends its connect
+like ATK-Logic (wake 0.9 s after the sleep command, again 0.1 s later) and puts the FPGA to sleep
+on close — see [hardware.md](hardware.md#indicator-led).
 
 ## 3. Acquisition features usable on the DL16 Plus
 

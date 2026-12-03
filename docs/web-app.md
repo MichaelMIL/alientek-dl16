@@ -397,7 +397,7 @@ All bodies are JSON.
 
 | Method & path | Body | Effect |
 |---------------|------|--------|
-| `GET /api/status` | | state, identity, settings, statistics; `next_capture_in` = seconds until the next capture while a continuous run pauses for `interval_s` (else `null`) |
+| `GET /api/status` | | state, `led` (the analyzer's LED: `red` = not connected, `green` = connected, `blue` = capturing), identity, settings, statistics; `next_capture_in` = seconds until the next capture while a continuous run pauses for `interval_s` (else `null`) |
 | `POST /api/connect` | `{"allow_atk": true}` | (re)connect and boot |
 | `POST /api/disconnect` | | release the device |
 | `POST /api/capture` | | one capture |

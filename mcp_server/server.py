@@ -440,8 +440,9 @@ def uart_text(ann: list[dict]) -> dict[str, str]:
 
 @mcp.tool()
 async def analyzer_status() -> str:
-    """Analyzer connection state, firmware, acquisition settings, run statistics and the
-    number of captures in memory. Also returns the web UI address."""
+    """Analyzer connection state (and its LED: red = not connected, green = connected,
+    blue = capturing), firmware, acquisition settings, run statistics and the number of
+    captures in memory. Also returns the web UI address."""
     st = await status()
     caps = await captures()
     s = st.get("stats") or {}
@@ -450,7 +451,10 @@ async def analyzer_status() -> str:
     pwm = acq.get("pwm") or {}
     pwm_txt = ", ".join(f"PWM{k} {v['freq']:g} Hz {v['duty']:g} %" for k, v in pwm.items() if v) or "off"
     trig = acq.get("trigger") or {}
+    led = st.get("led") or {"ready": "green", "capturing": "blue"}.get(st["state"], "red")
+    led_txt = {"green": "green (connected)", "blue": "blue (capturing)"}.get(led, "red (not connected)")
     lines = [f"State: {st['state']}" + (f" ({st['message']})" if st.get("message") else ""),
+             f"Analyzer LED: {led_txt}",
              "Device: ATK " + (st.get("device") or "DL16 (not connected)") + (f" at USB {st['location']}" if st.get("location") else ""),
              f"Acquisition: {fr(acq['sample_rate'])}, {acq['depth']:,} samples "
              f"= {ft(acq['depth'] / acq['sample_rate'])} per capture, threshold {acq['threshold_v']} V"

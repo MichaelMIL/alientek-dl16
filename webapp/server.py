@@ -205,8 +205,13 @@ class Worker(threading.Thread):
         d = next_capture_delay(self._last_start, self.settings["interval_s"], time.monotonic())
         return round(d, 3) if d > 0 else None
 
+    def led(self) -> str:
+        """The analyzer's LED as it should be now: red = not connected, green = connected,
+        blue = capturing (docs/hardware.md)."""
+        return {"ready": "green", "capturing": "blue"}.get(self.state, "red")
+
     def status(self) -> dict:
-        return {"state": self.state, "message": self.message, "identity": self.identity,
+        return {"state": self.state, "message": self.message, "led": self.led(), "identity": self.identity,
                 "device": P.describe_device(self.identity),
                 "location": getattr(self.dev, "location", None) or getattr(self.srv, "device", None),
                 "continuous": self.continuous, "next_capture_in": self.next_capture_in(),

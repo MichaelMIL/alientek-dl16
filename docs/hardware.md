@@ -37,17 +37,31 @@ PWM outputs are supported, and no vendor software is needed.
 
 ### Indicator LED
 
-| Red | Green | Blue | Off |
-|-----|-------|------|-----|
-| disconnected | connected | capturing | power off / firmware update |
+| LED | Meaning |
+|-----|---------|
+| 🔴 **Red** | **not connected** — no app has the analyzer open (ours or ATK-Logic), or it was closed |
+| 🟢 **Green** | **connected** — the web app / library / ATK-Logic has it open and is idle |
+| 🔵 **Blue** | **capturing** |
+| off | power off / firmware update |
+
+The web app's status (`GET /api/status` → `"led"`) and the MCP tool `analyzer_status` report which
+colour the LED should show.
 
 The LED follows the FPGA power state, not the USB connection: `0a 87 01` (the vendor's
-`fpgaActive`) makes it **green**, `0a 87 00` (`fpgaDormancy`) **red**. The vendor app wakes the FPGA
-at the end of its connect and puts it to sleep on exit. Our driver does the same (`ATK.wake()` at the
-end of `boot()`, `ATK.sleep()` in `close()`): green while the web app is connected, red after it
-stops (verified 2026-12-02). Asleep, the FPGA does not capture (0 data frames until a wake); the PWM
-configuration survives sleep and wake. Before that fix our boot ended with `CMD_START` — which is the sleep
-command — and the LED stayed red although capturing worked.
+`fpgaActive`) makes it **green**, `0a 87 00` (`fpgaDormancy`) **red**. Asleep, the FPGA does not
+capture (0 data frames until a wake); the PWM configuration survives sleep and wake.
+
+**Keeping it green (fixed 2026-12-03).** The connect ends with `CMD_START`, which is the sleep
+command. The FPGA then powers down over about a second, and a wake only sticks at the right
+moment: ATK-Logic sends it **0.9 s after** the sleep command and once more 0.1 s later. A wake sent
+at once, or after ~1.3 s, is ignored; the LED shows green for a few seconds and turns red although
+captures still work (each capture wakes the FPGA itself). Found by replaying ATK-Logic's recorded
+connect byte for byte and changing one thing at a time while watching the LED: the extra bytes of
+the 510-byte commands and the PWM commands it sends at connect don't matter, the timing does.
+Our boot also took the wrong branch: the analyzer keeps repeating its 2048-byte reply to the FPGA
+config command, and the driver took the repeats for a capture still running from an earlier
+session, sent STOP and the full re-arm, whose wake came too late. Now only chunks other than that
+reply count as "still armed". `ATK.close()` sends the sleep command: red after the app stops.
 
 ### 20-pin header
 
